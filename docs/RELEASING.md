@@ -63,7 +63,8 @@ without agent changes never raises it, since every agent version asks every inst
    - Close `[Unreleased]` in `CHANGELOG.md` with the date of the release candidate.
    - Commit `chore(release): X.Y.Z`.
 2. **Release candidate:** tag `vX.Y.Z-rc.1` on that commit and push the tag. Create a GitHub pre-release
-   (`gh release create vX.Y.Z-rc.1 --prerelease`) with the notes. Run the checklist against `:next`.
+   (`gh release create vX.Y.Z-rc.1 --prerelease`) with the notes. Run the checklist against `:next`
+   (`rc-test`, see below), after adding `rc-test/rctest/releases/vX_Y_Z.py` for the release's CHANGELOG entries.
 3. **Wait** the minimum time. Fixes land on `main` through PRs; then tag `rc.2` on the new commit and start again.
 4. **Release:** tag `vX.Y.Z` on the commit of the last release candidate and push it. CI re-tags the RC image as
    `:X.Y.Z` and `:latest`. Create the GitHub release (`gh release create vX.Y.Z --latest`) in the usual format.
@@ -76,6 +77,12 @@ A patch without a migration skips steps 2–3: tag `vX.Y.Z` directly after the c
 ## Checklist
 
 Tick it in the release candidate's GitHub pre-release (or the release, for a patch).
+
+Most of it runs by itself in a Docker lab: `.\rc-test\run.ps1 X.Y.Z-rc.N -Interactive` (or `rc-test/run.sh` on
+Linux) tests the RC image against the previous release and writes a report whose checklist block goes into the
+pre-release. Each release adds its checks for the CHANGELOG entries in `rc-test/rctest/releases/`; what the lab
+cannot do (your real LAN, VLANs, Unraid, the time on `:next`) is asked at the end. See
+[rc-test/README.md](../rc-test/README.md).
 
 - [ ] **Fresh install:** empty data directory, setup wizard, first scan, GravityUI opens.
 - [ ] **Upgrade with real data:** a copy of a real data directory from the previous release starts, migrates and shows
