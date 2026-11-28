@@ -1,20 +1,26 @@
 """Demo networks for ``scripts/dev_demo.py``.
 
-``home()`` is the small homelab the demo always had. ``company()`` is a small company on Linux: a firewall
-with eight VLANs, a core stack, aggregation and access switches, a four-node Proxmox cluster with its own
-cluster and backup networks, storage, many clients, access points, printers, cameras and a lot of Shellys.
+``home()`` is a standardized multi-VLAN homelab network: one central UniFi gateway and core switch
+distribution point branching out to two room switches (living room and office), dedicated access
+points for living room/kitchen, office, and garage/basement, separated VLANs with distinct colours
+(Management, Server & Storage, Clients, Smart Home / IoT, Guest Wi-Fi), Unraid + Proxmox hosts
+with redundant backup uplinks, and a wired 22U basement rack.
+
+``company()`` is a small company on Linux: a firewall with eight VLANs, a core stack, aggregation and
+access switches, a four-node Proxmox cluster with its own cluster and backup networks, storage, many
+clients, access points, printers, cameras and a lot of Shellys.
 
 A device row is ``(name, ip, type, group, flags, services, agent profile)``:
 - flags: ``is_ap``, ``is_wlan``, ``is_host``, ``virtual_type``, ``parent`` (device name), ``offline``,
-  ``old_ip``, ``subtype``, ``vendor``, ``mac``, ``max_ports``
+  ``old_ip``, ``alert_offline``, ``subtype``, ``vendor``, ``mac``, ``max_ports``
 - services: ``[(name, protocol, port, up)]``
 - agent profile: ``(os, ram GB, base cpu %, agent version)`` or ``None``
 """
 
 from dataclasses import dataclass, field
 
-# Agent version the company demo reports; older ones show up in the update center
-CURRENT_AGENT = "0.3.11"
+# Agent version the demos report; older ones show up in the update center
+CURRENT_AGENT = "0.3.18"
 
 
 @dataclass
@@ -45,6 +51,8 @@ class Scenario:
     port_counts: dict[str, tuple] = field(default_factory=dict)
     # Cables: (owner, port number, owner, port number, cable type); owners are device or rack item names
     cables: list[tuple] = field(default_factory=list)
+    # Optional explicit Orbit world coordinates (enables ui.orbit_layout="custom" when seeded)
+    orbit_positions: dict[str, tuple[int, int]] | None = None
 
 
 @dataclass
@@ -66,88 +74,303 @@ class DeviceSpec:
 # --------------------------------------------------------------------------------------------- home
 
 def _home_devices() -> list[tuple]:
-    """Device catalogue for the homelab demo network."""
-    return [
-        ("UniFi Gateway", "192.168.100.1", "firewall", "Firewalls", {}, [("SSH", "ssh", 22, True), ("UniFi OS", "https", 443, True)], None),
-        ("Core Switch", "192.168.100.2", "webui", "Netzwerk", {}, [("Web UI", "https", 443, True)], None),
-        ("AP Obergeschoss", "192.168.100.3", "webui", "Netzwerk", {"is_ap": True}, [("Web UI", "https", 443, True)], None),
-        ("AP Erdgeschoss", "192.168.100.4", "webui", "Netzwerk", {"is_ap": True}, [("Web UI", "https", 443, True)], None),
-        ("Proxmox", "192.168.100.10", "server", "Server", {"is_host": True}, [("Proxmox", "https", 8006, True), ("SSH", "ssh", 22, True)], ("Debian GNU/Linux 12 (bookworm)", 64, 42, "0.3.5")),
-        ("Unraid", "192.168.100.11", "server", "Server", {"is_host": True}, [("Web UI", "http", 80, True), ("SMB", "smb", 445, True), ("SSH", "ssh", 22, True)], ("Slackware 15.0 (Unraid 7.1)", 32, 58, "0.3.4")),
-        ("Synology NAS", "192.168.100.12", "nas", "NAS / Storage", {}, [("DSM", "https", 5001, True), ("SMB", "smb", 445, True), ("NFS", "nfs", 2049, True)], ("Synology DSM 7.2", 8, 35, "0.3.4")),
-        ("Pi-hole", "192.168.100.13", "server", "Server", {}, [("DNS", "dns", 53, True), ("Admin", "http", 80, True)], ("Raspberry Pi OS 12", 4, 18, "0.3.5")),
-        ("Docker VM", "192.168.100.20", "server", "Server", {"virtual_type": "vm", "parent": "Proxmox"}, [("Portainer", "https", 9443, True), ("SSH", "ssh", 22, True)], ("Ubuntu 24.04 LTS", 16, 81, "0.3.5")),
-        ("Home Assistant", "192.168.100.21", "webui", "Smart Home", {"virtual_type": "vm", "parent": "Proxmox"}, [("Home Assistant", "http", 8123, True)], None),
-        ("Nextcloud", "192.168.100.22", "webui", "Web Interfaces", {"virtual_type": "docker", "parent": "Unraid"}, [("Nextcloud", "https", 443, True)], None),
-        ("Grafana", "192.168.100.23", "webui", "Web Interfaces", {"virtual_type": "docker", "parent": "Docker VM"}, [("Grafana", "http", 3000, False)], None),
-        ("Drucker", "192.168.100.50", "unknown", "Clients", {}, [("IPP", "ipp", 631, True), ("Web UI", "http", 80, True)], None),
-        ("MacBook", "192.168.100.100", "unknown", "Clients", {"is_wlan": True, "old_ip": "192.168.100.140"}, [], None),
-        ("iPhone", "192.168.100.101", "unknown", "Clients", {"is_wlan": True, "offline": True}, [], None),
-        ("Hue Bridge", "192.168.110.10", "webui", "Smart Home", {}, [("Hue API", "http", 80, True)], None),
-        ("Shelly Plug Büro", "192.168.110.11", "webui", "Smart Home", {"is_wlan": True, "offline": True}, [("Web UI", "http", 80, False)], None),
-        # A home spread over floors: a switch per floor behind the gateway
-        ("Switch Keller", "192.168.100.30", "switch", "Netzwerk", {}, [("Web UI", "http", 80, True)], None),
-        ("Switch Obergeschoss", "192.168.100.31", "switch", "Netzwerk", {}, [("Web UI", "http", 80, True)], None),
-        ("Switch Wohnzimmer", "192.168.100.5", "switch", "Netzwerk", {}, [("Web UI", "http", 80, True)], None),
-        # More guests around the hosts and access points
-        ("Windows VM", "192.168.100.26", "webui", "Server", {"virtual_type": "vm", "parent": "Proxmox"}, [("RDP", "rdp", 3389, True)], None),
-        ("Uptime Kuma", "192.168.100.24", "webui", "Web Interfaces", {"virtual_type": "docker", "parent": "Docker VM"}, [("Uptime Kuma", "http", 3001, True)], None),
-        ("Traefik", "192.168.100.25", "webui", "Web Interfaces", {"virtual_type": "docker", "parent": "Docker VM"}, [("Dashboard", "http", 8080, True)], None),
-        ("Jellyfin", "192.168.100.40", "webui", "Web Interfaces", {"virtual_type": "docker", "parent": "Unraid"}, [("Jellyfin", "http", 8096, True)], None),
-        ("Immich", "192.168.100.41", "webui", "Web Interfaces", {"virtual_type": "docker", "parent": "Unraid"}, [("Immich", "http", 2283, True)], None),
-        ("Vaultwarden", "192.168.100.42", "webui", "Web Interfaces", {"virtual_type": "docker", "parent": "Unraid"}, [("Vaultwarden", "https", 443, True)], None),
-        ("Paperless", "192.168.100.43", "webui", "Web Interfaces", {"virtual_type": "docker", "parent": "Unraid"}, [("Paperless", "http", 8000, True)], None),
-        ("Pixel 8", "192.168.100.102", "unknown", "Clients", {"is_wlan": True}, [], None),
-        ("iPad", "192.168.100.103", "unknown", "Clients", {"is_wlan": True}, [], None),
-        ("Fernseher Wohnzimmer", "192.168.100.104", "unknown", "Clients", {"is_wlan": True}, [], None),
-        ("Echo Küche", "192.168.110.12", "webui", "Smart Home", {"is_wlan": True}, [], None),
+    """Device catalogue for the standardized multi-VLAN homelab demo network."""
+    raw = [
+        # Gateway & central distribution (VLAN 10: Management / Infra)
+        ("UniFi Gateway", "192.168.10.1", "firewall", "Firewalls",
+         {"subtype": "Cloud Gateway Max", "vendor": "Ubiquiti Inc.", "max_ports": 5},
+         [("SSH", "ssh", 22, True), ("UniFi OS", "https", 443, True)], None),
+        ("Core-Switch", "192.168.10.2", "switch", "Netzwerk",
+         {"subtype": "USW Pro Max 16 PoE", "vendor": "Ubiquiti Inc.", "max_ports": 18},
+         [("SSH", "ssh", 22, True), ("Web UI", "https", 443, True)], None),
+
+        # Core servers & storage placed symmetrically (VLAN 20: Server & Storage)
+        # Note: Proxmox first and Unraid later in branch order keeps their backup links along the outer flanks.
+        ("Proxmox", "192.168.20.10", "server", "Server",
+         {"is_host": True, "subtype": "Proxmox VE 8.3", "vendor": "Dell Inc.", "max_ports": 4},
+         [("Proxmox", "https", 8006, True), ("SSH", "ssh", 22, True)],
+         ("Debian GNU/Linux 12 (bookworm) · Proxmox VE 8.3", 64, 34, CURRENT_AGENT)),
+
+        # Room switches & access points (VLAN 10: Management / Infra, max 3 switches total)
+        ("Switch Büro", "192.168.10.4", "switch", "Netzwerk",
+         {"subtype": "USW Lite 8 PoE", "vendor": "Ubiquiti Inc.", "max_ports": 8},
+         [("SSH", "ssh", 22, True), ("Web UI", "https", 443, True)], None),
+        ("AP Garage", "192.168.10.10", "webui", "Netzwerk",
+         {"is_ap": True, "subtype": "U6 Mesh", "vendor": "Ubiquiti Inc."},
+         [("SSH", "ssh", 22, True)], None),
+        ("Switch Wohnzimmer", "192.168.10.3", "switch", "Netzwerk",
+         {"subtype": "USW Flex Mini 2.5G", "vendor": "Ubiquiti Inc.", "max_ports": 5},
+         [("Web UI", "https", 443, True)], None),
+        ("AP Büro", "192.168.10.12", "webui", "Netzwerk",
+         {"is_ap": True, "subtype": "U6 Pro", "vendor": "Ubiquiti Inc."},
+         [("SSH", "ssh", 22, True)], None),
+        ("AP Wohnzimmer", "192.168.10.11", "webui", "Netzwerk",
+         {"is_ap": True, "subtype": "U6 Pro", "vendor": "Ubiquiti Inc."},
+         [("SSH", "ssh", 22, True)], None),
+
+        # Second compute host & NAS/UPS (VLAN 20 / VLAN 10)
+        ("Unraid", "192.168.20.20", "server", "Server",
+         {"is_host": True, "subtype": "Unraid 7.0", "vendor": "ASRock Incorporation", "max_ports": 4},
+         [("Web UI", "http", 80, True), ("SMB", "smb", 445, True), ("SSH", "ssh", 22, True)],
+         ("Slackware 15.0 (Unraid 7.0)", 64, 46, CURRENT_AGENT)),
+        ("Synology NAS", "192.168.20.30", "nas", "NAS / Storage",
+         {"subtype": "DiskStation DS923+", "vendor": "Synology Inc.", "max_ports": 2},
+         [("DSM", "https", 5001, True), ("SMB", "smb", 445, True), ("NFS", "nfs", 2049, True), ("SSH", "ssh", 22, True)],
+         ("Synology DSM 7.2.2", 16, 22, "0.3.16")),
+        ("USV Keller", "192.168.10.20", "webui", "Netzwerk",
+         {"subtype": "Back-UPS Pro (NUT)", "vendor": "APC"},
+         [("NUT", "nut", 3493, True), ("Web UI", "http", 80, True)], None),
+
+        # Guests on Proxmox (VLAN 20: Server & Storage + Smart Home)
+        ("Pi-hole DNS", "192.168.20.11", "server", "Server",
+         {"virtual_type": "vm", "parent": "Proxmox", "subtype": "Pi-hole + Unbound", "vendor": "QEMU/KVM"},
+         [("DNS", "dns", 53, True), ("Admin", "http", 80, True), ("SSH", "ssh", 22, True)],
+         ("Debian GNU/Linux 12 (bookworm)", 4, 9, CURRENT_AGENT)),
+        ("Home Assistant", "192.168.40.5", "webui", "Smart Home",
+         {"virtual_type": "vm", "parent": "Proxmox", "subtype": "Home Assistant OS", "vendor": "QEMU/KVM"},
+         [("Home Assistant", "http", 8123, True)], None),
+        ("RustDesk Relay", "192.168.20.13", "server", "Server",
+         {"virtual_type": "vm", "parent": "Proxmox", "subtype": "hbbs / hbbr", "vendor": "QEMU/KVM"},
+         [("Relay", "https", 21117, True), ("SSH", "ssh", 22, True)],
+         ("Debian GNU/Linux 12 (bookworm)", 4, 7, "0.3.16")),
+        ("Docker VM", "192.168.20.14", "server", "Server",
+         {"virtual_type": "vm", "parent": "Proxmox", "subtype": "Docker & Compose", "vendor": "QEMU/KVM"},
+         [("Portainer", "https", 9443, True), ("SSH", "ssh", 22, True)],
+         ("Ubuntu 24.04.1 LTS", 16, 41, CURRENT_AGENT)),
+
+        # Containers on Unraid (VLAN 20: Server & Storage)
+        ("GravityLAN", "192.168.20.21", "webui", "Web Interfaces",
+         {"virtual_type": "docker", "parent": "Unraid", "subtype": "Network Radar"},
+         [("GravityUI", "http", 8000, True)], None),
+        ("Nextcloud", "192.168.20.22", "webui", "Web Interfaces",
+         {"virtual_type": "docker", "parent": "Unraid", "subtype": "Nextcloud Hub"},
+         [("Nextcloud", "https", 443, True)], None),
+        ("Jellyfin", "192.168.20.23", "webui", "Web Interfaces",
+         {"virtual_type": "docker", "parent": "Unraid", "subtype": "Media Server"},
+         [("Jellyfin", "http", 8096, True)], None),
+        ("Paperless-ngx", "192.168.20.24", "webui", "Web Interfaces",
+         {"virtual_type": "docker", "parent": "Unraid", "subtype": "DMS"},
+         [("Paperless", "http", 8000, True)], None),
+        ("netboot.xyz", "192.168.20.25", "webui", "Web Interfaces",
+         {"virtual_type": "docker", "parent": "Unraid", "subtype": "PXE Boot"},
+         [("Web UI", "http", 3000, False)], None),
+
+        # Clients & Workstations (VLAN 30: Home LAN)
+        ("Workstation", "192.168.30.10", "server", "Clients",
+         {"alert_offline": False, "subtype": "Linux / Gaming PC", "vendor": "ASRock Incorporation"},
+         [("SSH", "ssh", 22, True), ("SMB", "smb", 445, True)],
+         ("Fedora Linux 41 (Workstation)", 32, 27, CURRENT_AGENT)),
+        ("Kyocera Drucker", "192.168.30.11", "webui", "Clients",
+         {"subtype": "ECOSYS Laser", "vendor": "KYOCERA Document Solutions"},
+         [("IPP", "ipp", 631, True), ("Web UI", "http", 80, True)], None),
+        ("LG OLED TV", "192.168.30.20", "webui", "Clients",
+         {"alert_offline": False, "subtype": "webOS TV", "vendor": "LG Electronics"},
+         [("Web UI", "http", 3000, True)], None),
+        ("MacBook Pro", "192.168.30.30", "unknown", "Clients",
+         {"is_wlan": True, "alert_offline": False, "old_ip": "192.168.30.140", "subtype": "macOS", "vendor": "Apple, Inc."},
+         [], None),
+        ("Pixel 9 Pro", "192.168.30.31", "unknown", "Clients",
+         {"is_wlan": True, "alert_offline": False, "subtype": "Android", "vendor": "Google, Inc."},
+         [], None),
+
+        # Smart Home & Sensors separated in VLAN 40 (IoT & Smart Home)
+        ("Kamera Einfahrt", "192.168.40.15", "webui", "Smart Home",
+         {"subtype": "PoE Bullet Cam", "vendor": "Hikvision"},
+         [("RTSP", "rtsp", 554, True), ("Web UI", "http", 80, True)], None),
+        ("Hue Bridge", "192.168.40.20", "webui", "Smart Home",
+         {"subtype": "Zigbee Bridge", "vendor": "Signify (Philips Hue)"},
+         [("Hue API", "https", 443, True)], None),
+        ("Shelly Garagentor", "192.168.40.10", "webui", "Smart Home",
+         {"is_wlan": True, "subtype": "Shelly Plus 1", "vendor": "Shelly (Allterco)"},
+         [("Web UI", "http", 80, True)], None),
+        ("Temp Garage", "192.168.40.11", "unknown", "Smart Home",
+         {"is_wlan": True, "subtype": "Shelly H&T Gen3", "vendor": "Shelly (Allterco)"},
+         [], None),
+        ("Shelly Waschmaschine", "192.168.40.40", "webui", "Smart Home",
+         {"is_wlan": True, "offline": True, "subtype": "Shelly Plus Plug S", "vendor": "Shelly (Allterco)"},
+         [("Web UI", "http", 80, False)], None),
+        ("Shelly Wohnzimmer", "192.168.40.21", "webui", "Smart Home",
+         {"is_wlan": True, "subtype": "Shelly Dimmer 2", "vendor": "Shelly (Allterco)"},
+         [("Web UI", "http", 80, True)], None),
+        ("Temp Wohnzimmer", "192.168.40.22", "unknown", "Smart Home",
+         {"is_wlan": True, "subtype": "Shelly H&T Gen3", "vendor": "Shelly (Allterco)"},
+         [], None),
+        ("Shelly Kaffeemaschine", "192.168.40.30", "webui", "Smart Home",
+         {"is_wlan": True, "subtype": "Shelly Plus Plug S", "vendor": "Shelly (Allterco)"},
+         [("Web UI", "http", 80, True)], None),
+        ("Temp Küche", "192.168.40.31", "unknown", "Smart Home",
+         {"is_wlan": True, "subtype": "Shelly H&T Gen3", "vendor": "Shelly (Allterco)"},
+         [], None),
+
+        # Guest Wi-Fi client in VLAN 50
+        ("Gast Laptop", "192.168.50.10", "unknown", "Clients",
+         {"is_wlan": True, "alert_offline": False, "subtype": "Guest Device", "vendor": "Dell Inc."},
+         [], None),
     ]
+    for i, d in enumerate(raw):
+        d[4].setdefault("mac", f"02:48:4c:00:{(i >> 8) & 255:02x}:{(i + 10) & 255:02x}")
+    return raw
 
 
 def home() -> Scenario:
     devices = _home_devices()
+    links = [
+        # Gateway -> single central distribution switch (Core-Switch)
+        ("UniFi Gateway", "Core-Switch", "10GbE"),
+
+        # Core-Switch fanning out to servers, storage, APs, and 2 room switches
+        ("Core-Switch", "Proxmox", "10GbE"),
+        ("Core-Switch", "Unraid", "10GbE"),
+        ("Core-Switch", "Synology NAS", "2.5GbE"),
+        ("Core-Switch", "USV Keller", "1GbE"),
+        ("Core-Switch", "Kamera Einfahrt", "1GbE"),
+        ("Core-Switch", "Switch Büro", "2.5GbE"),
+        ("Core-Switch", "Switch Wohnzimmer", "2.5GbE"),
+        ("Core-Switch", "AP Garage", "2.5GbE"),
+
+        # Redundant backup uplinks for main services (Proxmox & Unraid directly to Gateway, NAS to Switch Büro)
+        ("UniFi Gateway", "Proxmox", "2.5GbE", "backup"),
+        ("UniFi Gateway", "Unraid", "2.5GbE", "backup"),
+        ("Switch Büro", "Switch Wohnzimmer", "1GbE", "backup"),
+
+        # Office switch branch
+        ("Switch Büro", "AP Büro", "2.5GbE"),
+        ("Switch Büro", "Workstation", "2.5GbE"),
+        ("Switch Büro", "Kyocera Drucker", "1GbE"),
+        ("AP Büro", "MacBook Pro", "WLAN"),
+        ("AP Büro", "Pixel 9 Pro", "WLAN"),
+
+        # Living room & kitchen branch
+        ("Switch Wohnzimmer", "AP Wohnzimmer", "2.5GbE"),
+        ("Switch Wohnzimmer", "LG OLED TV", "1GbE"),
+        ("Switch Wohnzimmer", "Hue Bridge", "1GbE"),
+        ("AP Wohnzimmer", "Shelly Wohnzimmer", "WLAN"),
+        ("AP Wohnzimmer", "Temp Wohnzimmer", "WLAN"),
+        ("AP Wohnzimmer", "Shelly Kaffeemaschine", "WLAN"),
+        ("AP Wohnzimmer", "Temp Küche", "WLAN"),
+        ("AP Wohnzimmer", "Gast Laptop", "WLAN"),
+
+        # Garage & basement AP branch
+        ("AP Garage", "Shelly Garagentor", "WLAN"),
+        ("AP Garage", "Temp Garage", "WLAN"),
+        ("AP Garage", "Shelly Waschmaschine", "WLAN"),
+    ]
     rack_slots = {
-        "UniFi Gateway": ("Keller-Rack", 20, 1), "Proxmox": ("Keller-Rack", 18, 2), "Unraid": ("Keller-Rack", 16, 2),
-        "Synology NAS": ("Keller-Rack", 14, 1), "Pi-hole": ("Keller-Rack", 13, 1),
+        "UniFi Gateway": ("Keller-Rack", 21, 1),
+        "Core-Switch": ("Keller-Rack", 19, 1),
+        "Proxmox": ("Keller-Rack", 16, 2),
+        "Unraid": ("Keller-Rack", 13, 3),
+        "Synology NAS": ("Keller-Rack", 9, 2),
+        "USV Keller": ("Keller-Rack", 3, 2),
     }
     return Scenario(
         name="home",
-        domain="lan",
+        domain="homelab.lan",
         devices=devices,
-        links=[("UniFi Gateway", "Core Switch", "10GbE"), ("Core Switch", "Proxmox", "10GbE"), ("Core Switch", "Unraid", "10GbE"),
-               ("Core Switch", "Synology NAS", "2.5GbE"), ("Core Switch", "Pi-hole", "1GbE"), ("Core Switch", "Drucker", "1GbE"),
-               # The floors: basement switch, then one switch upstairs and one in the living room
-               ("UniFi Gateway", "Switch Keller", "2.5GbE"), ("Switch Keller", "Switch Obergeschoss", "2.5GbE"),
-               ("Switch Keller", "Switch Wohnzimmer", "2.5GbE"), ("Switch Obergeschoss", "AP Obergeschoss", "2.5GbE"),
-               ("Switch Wohnzimmer", "AP Erdgeschoss", "1GbE"), ("Proxmox", "Docker VM", "10GbE")],
-        subnets=[("lan", "192.168.100.0/24", "Home LAN", None, "192.168.100.1"),
-                 ("iot", "192.168.110.0/24", "IoT", 110, "192.168.110.1"),
-                 ("guest", "192.168.120.0/24", "Gäste", 120, None)],
+        links=links,
+        subnets=[
+            ("mgmt", "192.168.10.0/24", "Management & Infra", 10, "192.168.10.1"),
+            ("server", "192.168.20.0/24", "Server & Storage", 20, "192.168.20.1"),
+            ("lan", "192.168.30.0/24", "Home LAN", 30, "192.168.30.1"),
+            ("iot", "192.168.40.0/24", "Smart Home & IoT", 40, "192.168.40.1"),
+            ("guest", "192.168.50.0/24", "Gäste-WLAN", 50, "192.168.50.1"),
+        ],
         extra_groups=[("Netzwerk", "network", 1), ("Smart Home", "home", 5), ("Clients", "laptop", 6)],
-        racks=[("Keller-Rack", 24)],
+        racks=[("Keller-Rack", 22)],
         rack_slots=rack_slots,
-        grid={
-            "UniFi Gateway": (5.5, 0), "Core Switch": (2.5, 1), "Switch Keller": (9, 1),
-            "Proxmox": (0.5, 2), "Unraid": (2.5, 2), "Synology NAS": (4, 2), "Pi-hole": (5, 2), "Drucker": (6, 2),
-            "Switch Obergeschoss": (8, 2), "Switch Wohnzimmer": (10, 2),
-            "Docker VM": (0, 3), "Home Assistant": (1, 3), "Windows VM": (1, 4),
-            "Grafana": (0, 4), "Uptime Kuma": (0, 5), "Traefik": (0, 6),
-            "Nextcloud": (2, 3), "Jellyfin": (3, 3), "Immich": (2, 4), "Vaultwarden": (3, 4), "Paperless": (2.5, 5),
-            "AP Obergeschoss": (8, 3), "AP Erdgeschoss": (10, 3),
-            "MacBook": (7.5, 4), "iPhone": (8.5, 4), "Pixel 8": (9.5, 4), "iPad": (10.5, 4), "Fernseher Wohnzimmer": (10, 5),
-            "Hue Bridge": (11.5, 2), "Shelly Plug Büro": (11.5, 3), "Echo Küche": (11.5, 4),
-        },
+        grid=tree_grid(devices, links, root="UniFi Gateway"),
         router="UniFi Gateway",
-        router_mac="f4:e2:c6:00:00:01",
-        router_interfaces=[("192.168.110.1", "iot", 110)],
-        pending_router_ips=["192.168.120.1"],
-        unknown_hosts=[("192.168.100.60", None), ("192.168.100.61", None), ("192.168.100.142", None),
-                       ("192.168.110.30", "Espressif Inc."), ("192.168.110.31", "Espressif Inc.")],
-        outages={"AP Obergeschoss": [range(200, 204)]},
-        down_events=[("Grafana", "Service Grafana (3000) is down", 25)],
-        patches={d[0]: (7, 2) for d in devices if d[6] and d[6][3] == "0.3.4"},
-        reboot_required={"Unraid"},
+        router_mac="f4:e2:c6:10:00:01",
+        router_interfaces=[
+            ("192.168.20.1", "server", 20),
+            ("192.168.30.1", "lan", 30),
+            ("192.168.40.1", "iot", 40),
+        ],
+        pending_router_ips=["192.168.50.1"],
+        interfaces=[("Unraid", "192.168.40.220", "iot", 40, "IoT Docker VLAN")],
+        unknown_hosts=[
+            ("192.168.30.188", "Valve Corporation"),
+            ("192.168.40.35", "Espressif Inc."),
+            ("192.168.40.36", "Espressif Inc."),
+            ("192.168.50.105", "Apple, Inc."),
+        ],
+        outages={"AP Garage": [range(190, 193)]},
+        down_events=[("netboot.xyz", "Service Web UI (3000) is down", 18)],
+        patches={"Synology NAS": (4, 1), "RustDesk Relay": (9, 2), "Workstation": (3, 0)},
+        reboot_required={"RustDesk Relay"},
         link_colors={"10GbE": "#dfe6ee", "2.5GbE": "#3db8f5", "1GbE": "#a6e35b", "WLAN": "#2ec4a6"},
+        rack_items=[
+            ("Patchfeld Hausverteilung", "Keller-Rack", "patch_copper", 22, 1, 24, "RJ45"),
+            ("Kabelführung", "Keller-Rack", "cable_management", 20, 1, 0, "RJ45"),
+            ("Fachboden (Hue & Zubehör)", "Keller-Rack", "blank", 18, 1, 0, "RJ45"),
+            ("Steckdosenleiste 19\"", "Keller-Rack", "power_strip", 6, 1, 8, "Power"),
+        ],
+        port_counts={
+            "UniFi Gateway": (5, "RJ45"),
+            "Core-Switch": (16, "RJ45"),
+            "Proxmox": (4, "RJ45"),
+            "Unraid": (4, "RJ45"),
+            "Synology NAS": (2, "RJ45"),
+            "USV Keller": (4, "Power"),
+        },
+        cables=[
+            ("UniFi Gateway", 1, "Core-Switch", 1, "DAC / Modul"),
+            ("Patchfeld Hausverteilung", 1, "Core-Switch", 2, "Cat6"),
+            ("Patchfeld Hausverteilung", 2, "Core-Switch", 3, "Cat6"),
+            ("Patchfeld Hausverteilung", 3, "Core-Switch", 4, "Cat6"),
+            ("Core-Switch", 15, "Proxmox", 1, "DAC / Modul"),
+            ("Core-Switch", 16, "Unraid", 1, "DAC / Modul"),
+            ("Core-Switch", 8, "Synology NAS", 1, "Cat6"),
+            ("USV Keller", 1, "Steckdosenleiste 19\"", 1, "Stromkabel C13"),
+        ],
+        orbit_positions={
+            # Center distribution & gateway
+            "Core-Switch": (0, 0),
+            "UniFi Gateway": (0, -185),
+            "Synology NAS": (-155, -5),
+            "USV Keller": (155, -5),
+            "Kamera Einfahrt": (-105, 130),
+
+            # North-West: Proxmox + VMs
+            "Proxmox": (-350, -205),
+            "RustDesk Relay": (-350, -320),
+            "Pi-hole DNS": (-465, -255),
+            "Docker VM": (-470, -155),
+            "Home Assistant": (-355, -90),
+
+            # North-East: Unraid + Containers
+            "Unraid": (350, -205),
+            "GravityLAN": (340, -320),
+            "Nextcloud": (460, -265),
+            "Jellyfin": (475, -165),
+            "Paperless-ngx": (425, -80),
+            "netboot.xyz": (290, -85),
+
+            # South-West: Office switch & AP
+            "Switch Büro": (-295, 140),
+            "Workstation": (-330, 30),
+            "Kyocera Drucker": (-225, 245),
+            "AP Büro": (-490, 195),
+            "MacBook Pro": (-585, 120),
+            "Pixel 9 Pro": (-570, 290),
+
+            # South-East: Living room switch & AP + Kitchen Smart Home
+            "Switch Wohnzimmer": (295, 140),
+            "LG OLED TV": (330, 30),
+            "Hue Bridge": (225, 245),
+            "AP Wohnzimmer": (505, 190),
+            "Gast Laptop": (560, 75),
+            "Shelly Wohnzimmer": (620, 155),
+            "Temp Wohnzimmer": (615, 250),
+            "Shelly Kaffeemaschine": (520, 320),
+            "Temp Küche": (405, 310),
+
+            # South: Garage & Basement AP + Shellies
+            "AP Garage": (0, 245),
+            "Shelly Garagentor": (-120, 345),
+            "Temp Garage": (0, 380),
+            "Shelly Waschmaschine": (125, 345),
+        },
     )
 
 
