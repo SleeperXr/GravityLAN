@@ -78,7 +78,7 @@ def _home_devices() -> list[tuple]:
     raw = [
         # Gateway & central distribution (VLAN 10: Management / Infra)
         ("UniFi Gateway", "192.168.10.1", "firewall", "Firewalls",
-         {"subtype": "Cloud Gateway Max", "vendor": "Ubiquiti Inc.", "max_ports": 5},
+         {"subtype": "Cloud Gateway Max", "vendor": "Ubiquiti Inc.", "max_ports": 5, "mac": "f4:e2:c6:10:00:01"},
          [("SSH", "ssh", 22, True), ("UniFi OS", "https", 443, True)], None),
         ("Core-Switch", "192.168.10.2", "switch", "Netzwerk",
          {"subtype": "USW Pro Max 16 PoE", "vendor": "Ubiquiti Inc.", "max_ports": 18},

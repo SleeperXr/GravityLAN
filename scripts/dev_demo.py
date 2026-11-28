@@ -568,7 +568,7 @@ if __name__ == "__main__":
     parser.add_argument("--fresh", action="store_true", help="start like a new install (empty database, setup wizard)")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--homelab", action="store_const", const="home", dest="scenario",
-                       help="multi-floor homelab with Unraid, Proxmox, UniFi, MoCA & 19\" rack (default)")
+                       help="standardized multi-VLAN homelab with Unraid, Proxmox, UniFi & 22U rack (default)")
     group.add_argument("--company", action="store_const", const="company", dest="scenario",
                        help="a small company instead of the homelab: 8 VLANs, Proxmox cluster, ~130 devices (own database)")
     parser.set_defaults(scenario="home")
