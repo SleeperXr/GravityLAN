@@ -38,5 +38,10 @@ class Context:
         return c
 
     @property
+    def image_version(self) -> str:
+        """What the image itself reports (``version`` may carry "+main" for a local build of main)."""
+        return self.version.split("+", 1)[0]
+
+    @property
     def shots(self) -> Path:
         return self.out / "screenshots"

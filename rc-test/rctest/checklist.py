@@ -58,8 +58,8 @@ def fresh_install(ctx: Context) -> None:
     ctx.lab.up("fresh")
     c = Client(url("fresh"))
     health = c.wait_healthy()
-    rec.check(health.get("version") == ctx.version, f"starts with an empty data directory, reports version {health.get('version')}",
-              f"expected {ctx.version}")
+    rec.check(health.get("version") == ctx.image_version, f"starts with an empty data directory, reports version {health.get('version')}",
+              f"expected {ctx.image_version}")
     status = c.setup_status()
     rec.check(status.get("is_setup_complete") is False, "setup wizard is open on the first start")
 
@@ -214,7 +214,7 @@ def upgrade(ctx: Context) -> None:
     ctx.state["upgraded_at"] = time.time()
     c = Client(url("upgrade"))
     health = c.wait_healthy(180)
-    rec.check(health.get("version") == ctx.version, f"{ctx.old_version} → {health.get('version')} starts on the same data")
+    rec.check(health.get("version") == ctx.image_version, f"{ctx.old_version} → {health.get('version')} starts on the same data")
     c.login(ctx.password)
     rec.ok("the admin password of the previous release still signs in")
     after = snapshot(c)
@@ -222,9 +222,12 @@ def upgrade(ctx: Context) -> None:
     webhooks = [w["url"] for w in c.get("/api/webhooks")]
     rec.check(webhooks == ctx.state["webhooks_before"], "webhooks kept")
     backups = ctx.lab.exec("upgrade", "sh", "-c", "ls /app/data/backups 2>/dev/null || true").split()
-    if ctx.old_version != ctx.version:
-        rec.check(any(b.startswith(f"gravitylan-{ctx.old_version}") for b in backups),
-                  f"copy of the database before the migration in data/backups ({', '.join(backups) or 'none'})")
+    if ctx.old_version != ctx.image_version:
+        copies = [b for b in backups if b.startswith("gravitylan-") and b.endswith(".db")]
+        rec.check(bool(copies), f"copy of the database before the migration in data/backups ({', '.join(backups) or 'none'})")
+        if copies and not any(b.startswith(f"gravitylan-{ctx.old_version}-") for b in copies):
+            # Releases before 0.8.0 do not write data/.last_version, so the copy cannot name them
+            rec.skip(f"the copy does not name {ctx.old_version}: that release did not record its version yet")
     log_errors(ctx, "upgrade", since)
     ctx.state["upgrade_snapshot"] = after
     if ctx.browser:
@@ -279,7 +282,7 @@ def real_data_upgrade(ctx: Context) -> None:
     since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
     ctx.lab.start("real")
     health = Client(url("real")).wait_healthy(240)
-    rec.check(health.get("version") == ctx.version, f"real data ({last_version}, {before.get('devices', 0)} devices) starts with {health.get('version')}")
+    rec.check(health.get("version") == ctx.image_version, f"real data ({last_version}, {before.get('devices', 0)} devices) starts with {health.get('version')}")
     after = json.loads(ctx.lab.exec("real", "python3", "-c", _COUNT_SCRIPT, *KEY_TABLES))
     lost = {t: (n, after.get(t)) for t, n in before.items() if after.get(t, 0) < n and t not in ("app_settings",)}
     rec.check(not lost, "real data: no rows lost in " + ", ".join(f"{t} {before[t]}" for t in ("devices", "racks", "topology_links", "agent_tokens") if t in before),
@@ -389,11 +392,30 @@ def _first_difference(a, b, path="") -> str:
 # ---------------------------------------------------------------------------------------------
 # 6. Tag and commit
 # ---------------------------------------------------------------------------------------------
-def _tags(repo: Path) -> dict[str, str]:
+def _tags(repo: Path, out_root: Path | None = None) -> dict[str, str]:
+    """Tags -> commit. The wrappers write `git show-ref --tags -d` to out/tags.txt, which also works for a
+    worktree (whose .git points to a path outside the mounted checkout); otherwise .git is read directly."""
+    listing = out_root / "tags.txt" if out_root else None
+    if listing and listing.is_file():
+        tags: dict[str, str] = {}
+        for line in listing.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+            sha, _, ref = line.strip().partition(" refs/tags/")
+            if not ref:
+                continue
+            if ref.endswith("^{}"):
+                tags[ref[:-3]] = sha  # peeled annotated tag wins
+            else:
+                tags.setdefault(ref, sha)
+        if tags:
+            return tags
     git = repo / ".git"
     if git.is_file():  # a worktree: "gitdir: ..."
         git = Path(git.read_text().split(":", 1)[1].strip())
-    tags: dict[str, str] = {}
+    if not git.is_dir():
+        return {}
+    if (git / "commondir").is_file():
+        git = (git / (git / "commondir").read_text().strip()).resolve()
+    tags = {}
     packed = git / "packed-refs"
     if packed.is_file():
         last = None
@@ -412,10 +434,13 @@ def _tags(repo: Path) -> dict[str, str]:
 
 def tag_and_commit(ctx: Context) -> None:
     rec = ctx.rec
+    if "+" in ctx.version:
+        rec.manual("a local build of main is not a release: run this line against the published RC image")
+        return
     base = ctx.version.split("-", 1)[0]
-    tags = _tags(ctx.repo)
+    tags = _tags(ctx.repo, ctx.out.parent)
     if not tags:
-        rec.manual("no tags in the checkout (git fetch --tags), check by hand")
+        rec.manual("no tags found (run.ps1/run.sh list them with git; is git on the PATH?), check by hand")
         return
     rcs = sorted((t for t in tags if t.startswith(f"v{base}-rc.")), key=lambda t: int(t.rsplit(".", 1)[1]))
     if "-rc." in ctx.version:

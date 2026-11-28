@@ -35,7 +35,10 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-command -v git >/dev/null && git -C "$repo" fetch --quiet --tags 2>/dev/null || true
 mkdir -p "$here/out"
+if command -v git >/dev/null; then
+    git -C "$repo" fetch --quiet --tags 2>/dev/null || true
+    git -C "$repo" show-ref --tags -d > "$here/out/tags.txt" 2>/dev/null || true
+fi
 docker compose -p glrc-runner -f "$here/runner.yml" build -q runner
 exec docker compose -p glrc-runner -f "$here/runner.yml" run --rm $tty "${extra[@]}" runner --image "$image" "${args[@]}"

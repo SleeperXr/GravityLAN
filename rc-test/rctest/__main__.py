@@ -40,6 +40,12 @@ def agent_version_of(lab: Lab, image: str) -> str:
     return match.group(1) if match else "?"
 
 
+def released_versions(changelog: Path) -> list[str]:
+    """Versions with a dated section in CHANGELOG.md, newest first."""
+    pattern = r"^## \[(\d+\.\d+\.\d+)\] - \d{4}-\d{2}-\d{2}\s*$"
+    return re.findall(pattern, changelog.read_text(encoding="utf-8"), re.M)
+
+
 def previous_release(changelog: Path, version: str) -> str:
     """The released version before ``version`` according to CHANGELOG.md (skips RC-only versions)."""
     base = tuple(int(p) for p in version.split("-", 1)[0].split("."))
@@ -53,8 +59,8 @@ def previous_release(changelog: Path, version: str) -> str:
 def ask(items: list[Item]) -> None:
     """Interactive: every item that is left to check by hand gets y / n / s and an optional note."""
     print("\n" + "=" * 78)
-    print("Manual checks. Answer y (works), n (broken) or s (skip / later); a note after the letter is kept,")
-    print("e.g.  n login loops on Firefox")
+    print(f"{len(items)} manual checks. Answer y (works), n (broken), s or Enter (skip / later), q (stop asking);")
+    print("a note after the letter is kept, e.g.  n login loops on Firefox")
     print("=" * 78)
     for item in items:
         while True:
@@ -64,6 +70,8 @@ def ask(items: list[Item]) -> None:
                 return
             letter, _, note = answer.partition(" ")
             letter = letter.lower()
+            if letter == "q":
+                return
             if letter in ("y", "n", "s", ""):
                 break
         if letter in ("y", "n"):
@@ -100,7 +108,17 @@ def main(argv: list[str] | None = None) -> int:
     print(f"rc-test {run_id}: pulling and building the lab images ...", flush=True)
     lab.pull(args.image)
     version = image_file(lab, args.image, "/app/VERSION")
-    old_image = args.old_image or f"sleeperxr/gravitylan:{previous_release(args.repo / 'CHANGELOG.md', version)}"
+    changelog = args.repo / "CHANGELOG.md"
+    section = None
+    if not args.image.startswith("sleeperxr/") and version in released_versions(changelog):
+        # A local build of main between releases still carries the last release's VERSION:
+        # test what is new since then ([Unreleased]) against that release
+        print(f"  local build of {version}, which is released already: testing [Unreleased] against {version}")
+        default_old, section = version, "Unreleased"
+        version = f"{version}+main"
+    else:
+        default_old = previous_release(changelog, version)
+    old_image = args.old_image or f"sleeperxr/gravitylan:{default_old}"
     lab.pull(old_image)
     ctx = Context(lab=lab, rec=rec, repo=args.repo, out=out, image=args.image, old_image=old_image,
                   version=version, old_version=image_file(lab, old_image, "/app/VERSION"),
@@ -113,8 +131,8 @@ def main(argv: list[str] | None = None) -> int:
     if not ctx.browser:
         print("  browser:    off (Playwright missing or --no-browser)")
 
-    heading, entries = release_section(args.repo / "CHANGELOG.md", version)
-    module = release.load(version)
+    heading, entries = release_section(changelog, version, section)
+    module = release.load(version) if section is None else release.load_next(version.split("+")[0])
     started = time.monotonic()
     exit_code = 0
     try:

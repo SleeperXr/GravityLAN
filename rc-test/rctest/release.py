@@ -8,6 +8,7 @@ without a match are listed as "try by hand". ``MANUAL`` adds release-specific ma
 from __future__ import annotations
 
 import importlib
+import re
 from dataclasses import dataclass
 from typing import Callable
 
@@ -36,6 +37,20 @@ def load(version: str):
         if exc.name != f"rctest.releases.{name}":
             raise
         return None
+
+
+def load_next(released: str):
+    """For a build of main after ``released``: the module of the next release, if one is there yet."""
+    import pkgutil
+
+    from . import releases
+
+    def key(name: str) -> tuple[int, ...]:
+        return tuple(int(p) for p in name[1:].split("_"))
+
+    names = sorted((m.name for m in pkgutil.iter_modules(releases.__path__) if re.fullmatch(r"v\d+_\d+_\d+", m.name)), key=key)
+    later = [n for n in names if key(n) > tuple(int(p) for p in released.split("."))]
+    return importlib.import_module(f"rctest.releases.{later[0]}") if later else None
 
 
 def run_changes(ctx: Context, entries: list[Entry], module) -> list[Item]:

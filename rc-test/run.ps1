@@ -55,8 +55,12 @@ if ($NoBrowser) { $rcArgs += '--no-browser' }
 if ($Keep) { $rcArgs += '--keep' }
 if ($Rebuild) { $rcArgs += '--rebuild' }
 
-if (Get-Command git -ErrorAction SilentlyContinue) { git -C $repo fetch --quiet --tags 2>$null }
 New-Item -ItemType Directory -Force (Join-Path $here 'out') | Out-Null
+if (Get-Command git -ErrorAction SilentlyContinue) {
+    # The runner cannot read the tags of a worktree from inside its container: hand them over as a list
+    git -C $repo fetch --quiet --tags 2>$null
+    git -C $repo show-ref --tags -d | Set-Content -Encoding utf8 (Join-Path $here 'out\tags.txt')
+}
 docker compose -p glrc-runner -f (Join-Path $here 'runner.yml') build -q runner
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & docker @runArgs runner @rcArgs
