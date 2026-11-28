@@ -1,0 +1,10 @@
+# The runner container. run.ps1 / run.sh start it; it drives the lab in compose.yml through the
+# Docker socket and joins the lab network itself.
+services:
+  runner:
+    build: ./runner
+    image: gravitylan-rc/runner:1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ..:/repo:ro
+      - ./out:/out
