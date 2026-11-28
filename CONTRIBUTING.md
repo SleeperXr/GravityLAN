@@ -60,9 +60,10 @@ npm run dev
 
 **Demo Backend (without touching your network):**
 `python scripts/dev_demo.py` (in the backend virtualenv) starts the API on `127.0.0.1:8000` with a throw-away demo database, simulated agents with 24 hours of history, and a demo SSH shell, without running network scans. Start GravityUI as above and log in with password `demo`.
+- `--homelab` (default) loads a standardized multi-VLAN homelab network (5 VLANs: Management, Server & Storage, Home LAN, Smart Home & IoT, Guest Wi-Fi; a core distribution switch with two room switches and dedicated APs; Proxmox + Unraid hosts with backup uplinks; and a wired 22U basement rack).
+- `--company` loads a small company network (8 VLANs, a four-node Proxmox cluster, ~133 devices, four racks with ports and cables, backup links, own database).
 - `--reset` seeds the demo data again.
 - `--fresh` starts like a new installation (setup wizard).
-- `--company` loads a small company network (8 VLANs, a four-node Proxmox cluster, ~133 devices, four racks with ports and cables, backup links, own database).
 
 **Tests and Quality Checks:**
 

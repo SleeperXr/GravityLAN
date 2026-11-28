@@ -33,7 +33,6 @@ GravityLAN ist ein selbst gehostetes Dashboard für Heim- und Labornetze. Es dur
     <td width="50%" valign="top"><img src="./docs/screenshots/vue/racks.png" alt="Rack-Ansicht mit Hardware-Frontblenden, Patchfeldern, USV und Verkabelung auf Vorder- und Rückseite"><br><sub><b>Racks</b>: Frontblenden, passive Einbauten, Ports und Kabel</sub></td>
   </tr>
 </table>
-<p align="center"><sub>Beispielansichten einer früheren Version (Firmen-Demonetz); einzelne Bedienelemente können abweichen.</sub></p>
 
 ## Warum GravityLAN?
 
@@ -97,5 +96,5 @@ GravityLAN bringt eine offizielle Vorlage in [`templates/gravitylan.xml`](templa
 ## Support, Mitmachen & Lizenz
 
 - **Issues & Feedback:** Melde Fehler oder Vorschläge über [GitHub Issues](https://github.com/SleeperXr/GravityLAN/issues).
-- **Mitmachen & Lokale Entwicklung:** In [CONTRIBUTING.md](CONTRIBUTING.md) findest du das lokale Entwickler-Setup, das Demo-Backend (`scripts/dev_demo.py --company`) und die Test-Befehle.
+- **Mitmachen & Lokale Entwicklung:** In [CONTRIBUTING.md](CONTRIBUTING.md) findest du das lokale Entwickler-Setup, das Demo-Backend (`scripts/dev_demo.py --homelab` oder `--company`) und die Test-Befehle.
 - **Lizenz:** [MIT](LICENSE) (siehe auch [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Entwickelt von **SleeperXr**.

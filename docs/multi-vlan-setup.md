@@ -102,7 +102,7 @@ In the device editor's **Agent** tab, under **Agent Configuration**, set **L2 Su
 
 #### What GravityLAN does with it
 
-- A device on the dashboard with one of these IP addresses gets the reported MAC address (a different stored one is replaced), its vendor if none is set yet, and is marked online.
+- A device on the dashboard with one of these IP addresses gets the reported MAC address if none is stored yet (an unexpected change to an already stored MAC is flagged as a MAC conflict for review rather than silently overwritten), its vendor if none is set yet, and is marked online (while no MAC conflict is open).
 - An unknown IP address becomes a discovered host with MAC address and vendor. It shows up on the **IP addresses** page, in the address map and under **Recent Findings**; its address tile can add it to the dashboard.
 - On the **IP addresses** page the VLAN's tab shows **L2 Probe (&lt;device&gt;)**: it contains the probe's address and is not directly attached to GravityLAN.
 
@@ -247,7 +247,7 @@ Im Tab **Agent** des Geräte-Editors unter **Agent-Konfiguration** **L2 Subnetz-
 
 #### Was GravityLAN daraus macht
 
-- Ein Gerät im Dashboard mit einer dieser IP-Adressen bekommt die gemeldete MAC-Adresse (eine andere gespeicherte wird ersetzt), den Hersteller, falls noch keiner gesetzt ist, und wird als online markiert.
+- Ein Gerät im Dashboard mit einer dieser IP-Adressen bekommt die gemeldete MAC-Adresse, falls noch keine hinterlegt ist (weicht sie von einer bereits gespeicherten MAC ab, wird sie kontrolliert als MAC-Konflikt zur Prüfung gemeldet statt ungefragt überschrieben), den Hersteller, falls noch keiner gesetzt ist, und wird als online markiert (solange kein MAC-Konflikt offen ist).
 - Eine unbekannte IP-Adresse wird zu einem gefundenen Host mit MAC-Adresse und Hersteller. Er erscheint auf der Seite **IP-Adressen**, in der Adresskarte und unter **Aktuelle Funde**; über seine Adresskachel lässt er sich ins Dashboard übernehmen.
 - Auf der Seite **IP-Adressen** zeigt der Tab des VLANs **L2 Probe (&lt;Gerät&gt;)**: Er enthält die Adresse der Probe und hängt nicht direkt an GravityLAN.
 

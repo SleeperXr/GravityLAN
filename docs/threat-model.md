@@ -8,7 +8,7 @@ This document details the threat modeling, potential attack vectors, security co
 
 ### Threat A: Rogue Agent Telemetry Spoofing
 *   **Attack Vector**: An attacker on the local network discovers the agent reporting API endpoints and attempts to send spoofed telemetry data (CPU/RAM spikes) or register fake devices.
-*   **Mitigation**: GravityLAN enforces strong, unique cryptographically-random tokens for each remote agent (`AgentToken`). Reports must include both the specific device ID and the secret agent token. Telemetry ingestion validates the token-device relationship before committing any metric data to SQLite.
+*   **Mitigation**: GravityLAN enforces strong, unique cryptographically-random tokens for each remote agent (`AgentToken`, stored as SHA-256 hashes). Reports must include both the specific device ID and the secret agent token, and starting with agent `0.3.18` the server also pins the reporting host's identity fingerprint (`host_uid`, derived from `/etc/machine-id` and `/sys/class/dmi/id/product_uuid`) on first contact, rejecting reports from a different host with HTTP `409 Conflict` until explicitly confirmed (cloned hosts are caught whenever `/etc/machine-id` or `product_uuid` differs; a verbatim clone retaining both values shares the fingerprint and is only governed by the token). Telemetry ingestion validates both the token-device relationship and any pinned host identity before committing metric data to SQLite.
 *   **Trade-off**: The agent's token is stored in `/opt/gravitylan-agent/agent.conf` (`chmod 600`) on the monitored host. Access to this file is restricted to root, but local privilege escalation on the target machine could compromise the token.
 
 ### Threat B: SSH Man-in-the-Middle (MITM) during Deployment

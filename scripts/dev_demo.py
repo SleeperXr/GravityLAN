@@ -74,6 +74,10 @@ def _prepare_environment(reset: bool, fresh: bool, scenario: str) -> Path:
     # Must be set before app.config is imported; the explicit URL also wins over any .env file.
     os.environ["GRAVITYLAN_DATA_DIR"] = str(data_dir)
     os.environ["GRAVITYLAN_DATABASE_URL"] = f"sqlite+aiosqlite:///{(data_dir / 'gravitylan-demo.db').as_posix()}"
+    os.environ.setdefault(
+        "GRAVITYLAN_CORS_ORIGINS",
+        '["http://localhost:5174","http://127.0.0.1:5174","http://localhost:5173","http://127.0.0.1:5173"]',
+    )
     sys.path.insert(0, str(ROOT / "backend"))
     return data_dir
 
@@ -128,7 +132,7 @@ def _seed_settings(db, scenario: Scenario) -> None:
     from app.models.setting import Setting
     from app.services.auth_service import hash_password
 
-    for key, value in {
+    settings = {
         "setup.complete": "true",
         "api.admin_password": hash_password(DEMO_PASSWORD),
         "api.master_token": secrets.token_hex(32),
@@ -136,7 +140,10 @@ def _seed_settings(db, scenario: Scenario) -> None:
         "quick_scan_interval": "0",
         "server.url": f"http://{HOST}:{PORT}",
         "ui.link_type_colors": json.dumps(scenario.link_colors),
-    }.items():
+    }
+    if scenario.orbit_positions:
+        settings["ui.orbit_layout"] = "custom"
+    for key, value in settings.items():
         db.add(Setting(key=key, value=value, category="system"))
 
 
@@ -173,6 +180,7 @@ def _new_device(scenario: Scenario, index: int, entry: tuple, group_id: int, now
         device_subtype=flags.get("subtype", "Unknown"), vendor=flags.get("vendor"), mac=flags.get("mac"),
         group_id=group_id, is_online=not offline, is_host=flags.get("is_host", False),
         is_ap=flags.get("is_ap", False), is_wlan=flags.get("is_wlan", False),
+        alert_offline=flags.get("alert_offline", True),
         virtual_type=flags.get("virtual_type"), sort_order=index, has_agent=profile is not None,
         old_ip=flags.get("old_ip"), ip_changed_at=now - timedelta(hours=3) if flags.get("old_ip") else None,
         last_seen=now - timedelta(hours=2) if offline else now, status_changed_at=now - timedelta(hours=2),
@@ -187,7 +195,9 @@ def _place_device(device, scenario: Scenario, flags: dict, by_name: dict, racks:
     name = device.display_name
     if flags.get("parent"):
         device.parent_id = by_name[flags["parent"]].id
-    if name in scenario.grid:
+    if scenario.orbit_positions and name in scenario.orbit_positions:
+        device.topology_x, device.topology_y = scenario.orbit_positions[name]
+    elif name in scenario.grid:
         col, row = scenario.grid[name]
         device.topology_x, device.topology_y = int(col * GRID_X), int(row * GRID_Y)
     if name in scenario.rack_slots:
@@ -317,7 +327,7 @@ async def _seed_rack_cabling(db, scenario: Scenario, by_name: dict, racks: dict)
             ports[(name, number)] = port
     for name, (count, kind) in scenario.port_counts.items():
         for number in range(1, count + 1):
-            side = "rear" if name.startswith(("pve", "TrueNAS")) else "front"
+            side = "rear" if name.startswith(("pve", "TrueNAS", "Proxmox", "Unraid", "Synology")) else "front"
             port = RackPort(device_id=by_name[name].id, number=number, kind=kind, side=side)
             db.add(port)
             ports[(name, number)] = port
@@ -496,9 +506,23 @@ async def main(reset: bool, fresh: bool, scenario_name: str) -> None:
     scheduler.start = _noop  # the lifespan awaits scheduler.start(); no background scans in demo mode
     scheduler.stop = _noop
 
-    # Every SSH terminal session lands on the built-in fake shell instead of the target host
+    # Every SSH terminal session lands on the built-in fake shell instead of the target host,
+    # and local interface detection reports a synthetic eth0 instead of the developer's real NICs.
+    import ipaddress
     import socket
+    import app.scanner.utils as scanner_utils
     import app.services.ssh_terminal as ssh_terminal
+    from app.schemas.scan import SubnetInfo
+
+    primary_net = ipaddress.ip_network(scenario.subnets[0][1], strict=False)
+    scanner_utils.get_local_subnets = lambda: [
+        SubnetInfo(
+            interface_name="eth0",
+            ip_address=str(primary_net.network_address + 250),
+            subnet=str(primary_net),
+            netmask=str(primary_net.netmask),
+        )
+    ]
 
     demo_ssh_port = _start_demo_ssh_server(data_dir)
     ssh_terminal._open_socket = lambda _host, _port: socket.create_connection(("127.0.0.1", demo_ssh_port), timeout=5)
@@ -542,7 +566,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--reset", action="store_true", help="wipe the demo database and seed it again")
     parser.add_argument("--fresh", action="store_true", help="start like a new install (empty database, setup wizard)")
-    parser.add_argument("--company", action="store_const", const="company", dest="scenario", default="home",
-                        help="a small company instead of the homelab: 8 VLANs, Proxmox cluster, ~130 devices (own database)")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--homelab", action="store_const", const="home", dest="scenario",
+                       help="standardized multi-VLAN homelab with Unraid, Proxmox, UniFi & 22U rack (default)")
+    group.add_argument("--company", action="store_const", const="company", dest="scenario",
+                       help="a small company instead of the homelab: 8 VLANs, Proxmox cluster, ~130 devices (own database)")
+    parser.set_defaults(scenario="home")
     args = parser.parse_args()
     asyncio.run(main(args.reset, args.fresh, args.scenario))

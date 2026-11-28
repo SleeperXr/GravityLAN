@@ -1,0 +1,151 @@
+# RC test lab: the stack the runner (rctest) drives. Start it with run.ps1 / run.sh, not by hand;
+# the runner decides which service runs when (the upgrade instance first runs the previous release).
+#
+# Everything lives on the network "lab" (10.231.77.0/24). Instances that you may open in a browser
+# during an interactive run also join "ui" and publish their port on 127.0.0.1 only.
+#
+# GL_IMAGE        image under test, e.g. sleeperxr/gravitylan:0.8.1-rc.1
+# GL_OLD_IMAGE    previous release, e.g. sleeperxr/gravitylan:0.8.0
+# GL_UPGRADE_IMAGE  which of the two the upgrade instance runs right now (set by the runner)
+# RC_ROOT_PASSWORD  root password of the agent hosts (set by the runner, random per run)
+
+x-gravitylan: &gravitylan
+  image: ${GL_IMAGE:?set GL_IMAGE}
+  restart: "no"
+  cap_add: [NET_RAW, NET_ADMIN]
+  environment:
+    TZ: Europe/Berlin
+    PUID: "1000"
+    PGID: "1000"
+    GRAVITYLAN_DEBUG: "false"
+
+x-device: &device
+  build: ./images/lab-device
+  image: gravitylan-rc/lab-device:1
+  restart: "no"
+
+x-agent-host: &agent-host
+  build: ./images/agent-host
+  image: gravitylan-rc/agent-host:1
+  restart: "no"
+  environment:
+    ROOT_PASSWORD: ${RC_ROOT_PASSWORD:-change-me}
+
+services:
+  # 1. Fresh install: empty data, setup wizard in a browser, first scan
+  fresh:
+    <<: *gravitylan
+    volumes: [fresh-data:/app/data]
+    networks:
+      lab: {ipv4_address: 10.231.77.10}
+      ui: {}
+    ports: ["127.0.0.1:${RC_PORT_FRESH:-18080}:8000"]
+
+  # 2. Upgrade: previous release with seeded data, then the image under test on the same volume
+  upgrade:
+    <<: *gravitylan
+    image: ${GL_UPGRADE_IMAGE:-${GL_OLD_IMAGE:?set GL_OLD_IMAGE}}
+    volumes: [upgrade-data:/app/data]
+    networks:
+      lab: {ipv4_address: 10.231.77.11}
+      ui: {}
+    ports: ["127.0.0.1:${RC_PORT_UPGRADE:-18081}:8000"]
+
+  # 3. Restore target: a new host that gets the backup of the upgraded instance
+  restore:
+    <<: *gravitylan
+    volumes: [restore-data:/app/data]
+    networks:
+      lab: {ipv4_address: 10.231.77.12}
+      ui: {}
+    ports: ["127.0.0.1:${RC_PORT_RESTORE:-18082}:8000"]
+
+  # Optional: a copy of your real data directory, started with the image under test.
+  # Only on "lab", which has no way out: its webhooks, ntfy targets and scans reach nothing real.
+  real:
+    <<: *gravitylan
+    volumes: [real-data:/app/data]
+    networks:
+      lab: {ipv4_address: 10.231.77.13}
+
+  # Throwaway instance for checks that need a fresh setup of their own
+  scratch:
+    <<: *gravitylan
+    volumes: [scratch-data:/app/data]
+    networks:
+      lab: {ipv4_address: 10.231.77.14}
+
+  # Linux hosts for the agent (SSH deploy, nohup start)
+  agent-host:
+    <<: *agent-host
+    hostname: rc-agent-host
+    mac_address: "02:42:ac:1f:4d:14"
+    networks:
+      lab: {ipv4_address: 10.231.77.20}
+
+  # A second machine that gets a copy of agent-host's agent.conf (host pinning)
+  agent-clone:
+    <<: *agent-host
+    hostname: rc-agent-clone
+    mac_address: "02:42:ac:1f:4d:15"
+    networks:
+      lab: {ipv4_address: 10.231.77.21}
+
+  # Simulated devices for the scan
+  dev-web:
+    <<: *device
+    hostname: rc-web
+    mac_address: "02:42:ac:1f:4d:1e"
+    environment: {DEVICE_NAME: rc-web, DEVICE_PORTS: "80,8080"}
+    networks:
+      lab: {ipv4_address: 10.231.77.30}
+
+  dev-nas:
+    <<: *device
+    hostname: rc-nas
+    mac_address: "02:42:ac:1f:4d:1f"
+    environment: {DEVICE_NAME: rc-nas, DEVICE_PORTS: "80,5000"}
+    networks:
+      lab: {ipv4_address: 10.231.77.31}
+
+  # Two boxes for one address: a runs first, b takes its place later (IP conflict)
+  dev-conflict-a:
+    <<: *device
+    hostname: rc-conflict
+    mac_address: "02:42:ac:1f:4d:28"
+    environment: {DEVICE_NAME: rc-conflict-a, DEVICE_PORTS: "80"}
+    networks:
+      lab: {ipv4_address: 10.231.77.40}
+
+  dev-conflict-b:
+    <<: *device
+    hostname: rc-conflict
+    mac_address: "02:42:ac:1f:4d:29"
+    environment: {DEVICE_NAME: rc-conflict-b, DEVICE_PORTS: "9"}
+    networks:
+      lab: {ipv4_address: 10.231.77.40}
+
+  # Records webhook deliveries; GET /events lists them
+  webhook:
+    <<: *device
+    hostname: rc-webhook
+    mac_address: "02:42:ac:1f:4d:32"
+    environment: {DEVICE_NAME: rc-webhook, WEBHOOK: "1", DEVICE_PORTS: "80"}
+    networks:
+      lab: {ipv4_address: 10.231.77.50}
+
+networks:
+  lab:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.231.77.0/24
+          gateway: 10.231.77.1
+  ui: {}
+
+volumes:
+  fresh-data:
+  upgrade-data:
+  restore-data:
+  real-data:
+  scratch-data:
