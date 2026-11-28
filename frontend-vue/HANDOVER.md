@@ -1,5 +1,8 @@
 # Übergabe: GravityUI (`frontend-vue/`) – Stand 22.10.2026
 
+> [!NOTE]
+> **Historisches Übergabedokument (22.10.2026).** Dieses Dokument beschreibt den damaligen Zwischenstand vor Einführung des Orbit-Netzplans und vor Entfernung der klassischen React-Oberfläche in `0.8.0` ([ADR-003](../docs/adr/003-react-retirement.md)). Den aktuellen Stand findest du in [`DESIGN.md`](DESIGN.md) und [`CONTRIBUTING.md`](../CONTRIBUTING.md).
+
 Für den nächsten Agenten (Gemini) und für Oliver. Kurz: **Alle Seiten der React-Oberfläche sind nach Vue portiert. Das Liniennetz-Design (Bahnplan) wird verworfen. Nächster Schritt ist die neue Richtung „Gravitation / Orbit“ für den Netzplan und die visuelle Identität.**
 
 ---

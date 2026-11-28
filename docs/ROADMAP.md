@@ -74,7 +74,7 @@ it into an enterprise platform (SIEM export, signed audit trails, network access
 - Signed agent assets and image attestations.
 - Phasing out stored SSH passwords, to be weighed once password confirmation has been in use.
 - An event for "new open port".
-- Integrations; Proxmox read-only is the first candidate.
+- Further integrations (read-only Proxmox VE guest sync shipped in 0.8.0).
 
 ## Open questions
 

@@ -33,7 +33,6 @@ GravityLAN is a self-hosted dashboard for home and lab networks. It scans your s
     <td width="50%" valign="top"><img src="./docs/screenshots/vue/racks.png" alt="Rack view showing hardware faceplates, patch panels, UPS, and front/rear cabling"><br><sub><b>Racks</b>: hardware faceplates, passive equipment, ports, and cables</sub></td>
   </tr>
 </table>
-<p align="center"><sub>Sample screenshots from an earlier version (company demo network); individual controls may differ.</sub></p>
 
 ## Why GravityLAN?
 
@@ -97,5 +96,5 @@ GravityLAN includes an official template in [`templates/gravitylan.xml`](templat
 ## Support, Contributing & License
 
 - **Issues & Feedback:** Open an issue on [GitHub Issues](https://github.com/SleeperXr/GravityLAN/issues).
-- **Contributing & Local Development:** See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, the demo backend (`scripts/dev_demo.py --company`), and test suites.
+- **Contributing & Local Development:** See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, the demo backend (`scripts/dev_demo.py --homelab` or `--company`), and test suites.
 - **License:** [MIT](LICENSE) (see also [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Built by **SleeperXr**.

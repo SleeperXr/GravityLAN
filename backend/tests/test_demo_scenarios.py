@@ -102,3 +102,26 @@ def test_company_has_redundant_paths_but_one_single_point_of_failure():
     ends = {name for l in backups for name in l[:2]}
     assert "Core-Switch 02" in ends and "pve-01" in ends
     assert "Agg Lager" not in ends
+
+
+def test_homelab_network_is_standardized_and_connected():
+    scenario = SCENARIOS["home"]()
+    adjacency: dict[str, set[str]] = {}
+    for a, b, *_rest in (l for l in scenario.links if len(l) < 4):
+        adjacency.setdefault(a, set()).add(b)
+        adjacency.setdefault(b, set()).add(a)
+    reached, queue = {scenario.router}, [scenario.router]
+    while queue:
+        for nxt in adjacency.get(queue.pop(), ()):
+            if nxt not in reached:
+                reached.add(nxt)
+                queue.append(nxt)
+    physical = {d[0] for d in scenario.devices if not d[4].get("virtual_type")}
+    assert physical <= reached, sorted(physical - reached)
+
+    switches = [d[0] for d in scenario.devices if d[2] == "switch"]
+    assert 2 <= len(switches) <= 3, switches
+    assert not any("MoCA" in d[0] for d in scenario.devices)
+    backups = [l for l in scenario.links if len(l) == 4]
+    ends = {name for l in backups for name in l[:2]}
+    assert {"Proxmox", "Unraid"} <= ends
