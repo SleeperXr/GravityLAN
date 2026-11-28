@@ -13,6 +13,7 @@ const beam = (extra: Partial<LightBeam> = {}): LightBeam => ({
   interrupted: false,
   isWireless: false,
   isPrimaryBridge: true,
+  isVirtual: false,
   isBackup: false,
   failover: false,
   ...extra,
@@ -52,6 +53,24 @@ describe('OrbitBeamLayer: a calculated failover never looks measured', () => {
     const w = render([beam()]);
     expect(w.find('.photon-pulse').exists()).toBe(true);
     expect(w.find('title').exists()).toBe(false);
+    w.unmount();
+  });
+
+  it('draws a virtual host link without a photon and names it Virtuell when selected', () => {
+    const w = mount(OrbitBeamLayer, {
+      props: {
+        beams: [beam({ id: 5, linkType: 'Virtual', isVirtual: true, isPrimaryBridge: false })],
+        pos: (id: number) => ({ x: id * 100, y: 0 }),
+        centreOf: () => null,
+        dim: () => 1,
+        selectedId: 5,
+        animated: true,
+        connecting: null,
+        trace: { segments: [], hops: [] },
+      },
+    });
+    expect(w.find('.photon-pulse').exists()).toBe(false);
+    expect(w.text()).toContain('Virtuell');
     w.unmount();
   });
 

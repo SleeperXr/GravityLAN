@@ -118,7 +118,11 @@
       "zoom_out": "Verkleinern",
       "fit": "Ganzes System zeigen",
       "live": "{{online}} von {{total}} Geräten online",
-      "assigned_to": "Umkreist jetzt {{parent}}"
+      "assigned_to": "Umkreist jetzt {{parent}}",
+      "virtualize": "Host-Links auf Virtuell ({{count}})",
+      "virtualize_title": "Host-Links auf Virtuell umstellen",
+      "virtualize_confirm": "{{count}} Verbindungen zwischen einem Host und seinen VMs oder Containern haben eine Kabel-Verbindungsart wie 10GbE. Das ist in Wirklichkeit eine virtuelle Bridge im Host. Auf „Virtuell“ umstellen? Die Links bleiben erhalten, nur die Verbindungsart ändert sich.",
+      "virtualize_done": "{{count}} Host-Links auf Virtuell umgestellt"
     },
     "lines": {
       "title": "Netz-Orbits",
@@ -506,7 +510,8 @@
       "network": "Farbe des Netzes",
       "fiber": "Glasfaser",
       "for": "Farbe für {{type}}",
-      "reset": "Netzfarbe"
+      "reset": "Netzfarbe",
+      "virtual": "Virtuell"
     },
     "tutorials": {
       "title": "Tutorials",

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useEventListener, useFullscreen, useIntersectionObserver, useMediaQuery, useResizeObserver, useStorage } from '@vueuse/core';
-import { Check, Expand, Eye, EyeOff, Hand, Maximize, Minus, MousePointer2, Orbit, Pencil, Plus, Search, ShieldAlert, Shrink, Sparkles, TriangleAlert, Wand2 } from 'lucide-vue-next';
+import { Boxes, Check, Expand, Eye, EyeOff, Hand, Maximize, Minus, MousePointer2, Orbit, Pencil, Plus, Search, ShieldAlert, Shrink, Sparkles, TriangleAlert, Wand2 } from 'lucide-vue-next';
 import { api } from '@/api/client';
 import type { Device } from '@/types';
 import { useNetworkStore } from '@/stores/network';
@@ -16,6 +16,7 @@ import {
   findDropTargetBody,
   freeOrbitSlot,
   getDescendantIds,
+  hostGuestLinksToConvert,
   inferLinkType,
   isBackupLink,
   linkCount,
@@ -30,6 +31,7 @@ import {
   type OrbitLink,
   type OrbitRole,
   type Point,
+  VIRTUAL_LINK_TYPE,
 } from './orbitModel';
 import { cosmicStarfield, labelRank, labelSize, orbitCenterId, placeLabels, problemBodyIds, radiusOf } from './orbitLayout';
 import { computeFocusSet, findPath, focusSetFromIds, impliedHostBeams, matchBodies, type FocusSet, type TracedPath } from './orbitFocus';
@@ -570,8 +572,8 @@ async function relinkChild(child: OrbitBody, target: OrbitBody) {
     }
     return;
   }
-  // Only the child's wireless flag counts here (not the target's), as before
-  const type = inferLinkType(child.device, { is_ap: target.device.is_ap });
+  // Only the child's wireless flag counts here (not the target's), as before; a guest on its own host gets Virtual
+  const type = inferLinkType(child.device, { is_ap: target.device.is_ap, id: target.id, parent_id: target.device.parent_id });
   const created = (await api.createTopologyLink({ source_id: target.id, target_id: child.id, link_type: type })) as OrbitLink;
   links.value = [...links.value, created];
 }
@@ -633,6 +635,27 @@ async function patchLink(patch: Partial<OrbitLink>) {
     showToast('error', t('notifications.save_failed'), (err as Error).message);
     void load();
   }
+}
+
+/** Host↔VM/container links that still carry a cable type (e.g. 10GbE): offered for switching to Virtual. */
+const hostGuestLinks = computed(() => hostGuestLinksToConvert(links.value, devicesById.value));
+
+/** After a confirmation, sets every host↔guest link to Virtual. The links themselves stay. */
+async function virtualizeHostLinks() {
+  const ids = new Set(hostGuestLinks.value.map((l) => l.id));
+  if (!ids.size) return;
+  const ok = await confirm({ title: t('gv.plan.virtualize_title'), message: t('gv.plan.virtualize_confirm', { count: ids.size }) });
+  if (!ok) return;
+  freezeLayout();
+  links.value = links.value.map((l) => (ids.has(l.id) ? { ...l, link_type: VIRTUAL_LINK_TYPE } : l));
+  const results = await Promise.allSettled([...ids].map((id) => api.updateTopologyLink(id, { link_type: VIRTUAL_LINK_TYPE } as never)));
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed) {
+    showToast('error', t('notifications.save_failed'), (failed.reason as Error)?.message ?? '');
+    void load();
+    return;
+  }
+  showToast('success', t('gv.plan.virtualize_done', { count: ids.size }), '');
 }
 
 async function deleteLink() {
@@ -1224,6 +1247,9 @@ useResizeObserver(svgRef, initialFit);
           </ul>
         </div>
       </div>
+      <Button v-if="editing && hostGuestLinks.length" size="sm" data-test="orbit-virtualize" @click="virtualizeHostLinks">
+        <Boxes aria-hidden="true" />{{ t('gv.plan.virtualize', { count: hostGuestLinks.length }) }}
+      </Button>
       <Button v-if="editing" size="sm" data-test="orbit-arrange" @click="arrangeOpen = true"><Wand2 aria-hidden="true" />{{ t('gv.plan.arrange') }}</Button>
       <Button size="sm" :variant="editing ? 'primary' : 'secondary'" @click="toggleEditing">
         <component :is="editing ? Check : Pencil" aria-hidden="true" />

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Route, X } from 'lucide-vue-next';
 import type { TracedPath } from './orbitFocus';
+import { linkTypeLabel } from './linkTypeLabel';
 import { t } from '@/i18n';
 
 /** Path tracing: first asks for the destination, then lists the hops of the found route. */
@@ -39,7 +40,7 @@ const emit = defineEmits<{ close: [] }>();
       <li v-for="(hop, i) in hops" :key="hop.id" class="flex items-center gap-2">
         <span class="flex size-4 shrink-0 items-center justify-center rounded-full bg-accent font-mono text-micro font-bold text-sign-ink">{{ i + 1 }}</span>
         <span class="min-w-0 flex-1 truncate text-fg">{{ hop.label }}</span>
-        <span v-if="hop.linkType" class="font-mono text-xs" :class="hop.interrupted ? 'text-danger-text' : 'text-fg-subtle'">{{ hop.linkType }}</span>
+        <span v-if="hop.linkType" class="font-mono text-xs" :class="hop.interrupted ? 'text-danger-text' : 'text-fg-subtle'">{{ linkTypeLabel(hop.linkType) }}</span>
       </li>
     </ol>
   </div>

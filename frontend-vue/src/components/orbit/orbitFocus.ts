@@ -2,10 +2,7 @@
  * Pure helpers for Orbit map interaction (focus mode, search, viewport fitting).
  * Kept free of Vue/DOM so they stay unit-testable.
  */
-import type { LightBeam, OrbitBody, Point } from './orbitModel';
-
-/** linkType of an implied host link: a guest reaches the network through its host. */
-export const HOST_LINK_TYPE = 'Host';
+import { VIRTUAL_LINK_TYPE, type LightBeam, type OrbitBody, type Point } from './orbitModel';
 
 export interface FocusSet {
   /** Body ids that stay fully visible. */
@@ -213,11 +210,12 @@ export function impliedHostBeams(bodies: Map<number, OrbitBody>, beams: LightBea
       id: -guest.id,
       sourceId: hostId,
       targetId: guest.id,
-      linkType: HOST_LINK_TYPE,
+      linkType: VIRTUAL_LINK_TYPE,
       color: host.color,
       interrupted: !guest.device.is_online || !host.device.is_online,
       isWireless: false,
       isPrimaryBridge: false,
+      isVirtual: true,
       isBackup: false,
       failover: false,
     });

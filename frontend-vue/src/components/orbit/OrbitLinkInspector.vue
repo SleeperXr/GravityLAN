@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Plus, Trash2, X } from 'lucide-vue-next';
 import { isBackupLink, linkTypeOptions, type LinkRole, type OrbitLink } from './orbitModel';
+import { linkTypeLabel } from './linkTypeLabel';
 import Button from '@/components/ui/Button.vue';
 import { t } from '@/i18n';
 
@@ -76,7 +77,7 @@ const roles: LinkRole[] = ['primary', 'backup'];
           class="h-9 rounded-md border border-field-line bg-sunken px-2 text-sm text-fg focus:border-accent focus:outline-none"
           @change="emit('patch', { link_type: ($event.target as HTMLSelectElement).value })"
         >
-          <option v-for="lt in linkTypeOptions(link.link_type)" :key="lt" :value="lt">{{ lt }}</option>
+          <option v-for="lt in linkTypeOptions(link.link_type)" :key="lt" :value="lt">{{ linkTypeLabel(lt) }}</option>
         </select>
       </label>
       <Button variant="danger-ghost" @click="emit('remove')"><Trash2 aria-hidden="true" />{{ t('common.delete') }}</Button>

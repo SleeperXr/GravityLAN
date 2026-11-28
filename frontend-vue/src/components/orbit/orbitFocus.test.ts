@@ -161,7 +161,7 @@ describe('impliedHostBeams', () => {
   it('links an unlinked guest to its host, but not a guest that already has a beam to it', () => {
     const implied = impliedHostBeams(net, drawn);
     expect(implied).toHaveLength(1);
-    expect(implied[0]).toMatchObject({ id: -4, sourceId: 3, targetId: 4, linkType: 'Host', interrupted: false });
+    expect(implied[0]).toMatchObject({ id: -4, sourceId: 3, targetId: 4, linkType: 'Virtual', interrupted: false });
   });
 
   it('lets a trace reach an unlinked container through its host', () => {

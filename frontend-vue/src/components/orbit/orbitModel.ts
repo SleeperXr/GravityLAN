@@ -31,7 +31,9 @@ export const isBackupLink = (link: Pick<OrbitLink, 'role'>): boolean => link.rol
  */
 export const orbitInk = (colour: string): string => `color-mix(in oklab, ${colour} var(--gl-orbit-ink), var(--gl-fg))`;
 
-export const LINK_TYPES = ['10GbE', '2.5GbE', '1GbE', '100Mb', 'WLAN', 'Fiber'] as const;
+/** A host's virtual bridge to one of its VMs or containers: no cable and no real link speed. */
+export const VIRTUAL_LINK_TYPE = 'Virtual';
+export const LINK_TYPES = ['10GbE', '2.5GbE', '1GbE', '100Mb', 'WLAN', 'Fiber', VIRTUAL_LINK_TYPE] as const;
 
 /** Types offered for a link: the known ones, plus its own type if that is none of them (older or imported data). */
 export function linkTypeOptions(current: string | null | undefined): string[] {
@@ -49,11 +51,32 @@ export function portLimitReached(device: Pick<Device, 'id' | 'max_ports'>, links
   return max > 0 && linkCount(device.id, links) >= max;
 }
 
-type WirelessHint = Partial<Pick<Device, 'is_ap' | 'is_wlan'>> | undefined;
+type GuestHint = Partial<Pick<Device, 'id' | 'parent_id'>> | undefined;
+type WirelessHint = (Partial<Pick<Device, 'is_ap' | 'is_wlan'>> & GuestHint) | undefined;
 
-/** Default type for a new link: WLAN when either end is an access point or wireless client, else 1GbE. */
-export function inferLinkType(a: WirelessHint, b: WirelessHint): 'WLAN' | '1GbE' {
+/** True when one end is a VM or container whose host (`parent_id`) is the other end. */
+export function isHostGuestPair(a: GuestHint, b: GuestHint): boolean {
+  if (a?.id == null || b?.id == null || a.id === b.id) return false;
+  return a.parent_id === b.id || b.parent_id === a.id;
+}
+
+/**
+ * Default type for a new link: Virtual between a host and its own VM or container, WLAN when either end is an
+ * access point or wireless client, else 1GbE.
+ */
+export function inferLinkType(a: WirelessHint, b: WirelessHint): 'Virtual' | 'WLAN' | '1GbE' {
+  if (isHostGuestPair(a, b)) return VIRTUAL_LINK_TYPE;
   return a?.is_ap || b?.is_ap || a?.is_wlan || b?.is_wlan ? 'WLAN' : '1GbE';
+}
+
+/** Links between a host and its own VM or container that still carry a cable type (e.g. 10GbE) instead of Virtual. */
+export function hostGuestLinksToConvert<L extends Pick<OrbitLink, 'source_id' | 'target_id' | 'link_type'>>(
+  links: L[],
+  devicesById: Map<number, Pick<Device, 'id' | 'parent_id'>>,
+): L[] {
+  return links.filter(
+    (l) => l.link_type !== VIRTUAL_LINK_TYPE && isHostGuestPair(devicesById.get(l.source_id), devicesById.get(l.target_id)),
+  );
 }
 
 export type BodyKind = 'star' | 'planet' | 'moon';
@@ -114,6 +137,8 @@ export interface LightBeam {
   interrupted: boolean;
   isWireless: boolean;
   isPrimaryBridge: boolean;
+  /** A host's virtual bridge to its VM or container: drawn thin and faint, without photons */
+  isVirtual: boolean;
   /** A standby/fallback path: drawn thin and dashed, without photons */
   isBackup: boolean;
   /**
@@ -447,7 +472,8 @@ function toBeam(
     color: l.color || typeColors[linkType] || (b.kind !== 'star' ? b.color : a.color),
     interrupted: !a.device.is_online || !b.device.is_online,
     isWireless: l.link_type === 'WLAN',
-    isPrimaryBridge: isBridge(a, b) && !backup,
+    isPrimaryBridge: isBridge(a, b) && !backup && linkType !== VIRTUAL_LINK_TYPE,
+    isVirtual: linkType === VIRTUAL_LINK_TYPE,
     isBackup: backup,
     failover: backup && activeBackupIds.has(l.id),
   };
