@@ -68,7 +68,7 @@ for device in client.devices.list():
 ### Webhooks & Notification Outbox
 
 Under **Settings → Webhooks**, GravityLAN can send event notifications to custom HTTP/HTTPS webhooks or via built-in **ntfy** and **Gotify** presets (optional bearer/access tokens are stored encrypted in the secret vault).
-- **Supported events:** `device.offline`, `device.new`, `device.ip_changed`, and `scan.complete`.
+- **Supported events:** `device.offline`, `device.new`, `device.ip_changed`, `device.mac_conflict`, and `scan.complete`.
 - **Reliable delivery:** Events are queued in a persistent notification outbox (`notification_outbox`) and retried up to three times on failure; HTTP `3xx` redirects are not followed and count as failed deliveries.
 - **SSRF & DNS-rebinding protection:** Webhook targets cannot point to the GravityLAN host itself, loopback, link-local addresses, or cloud metadata endpoints (`169.254.169.254`), and requests connect directly to the IP address verified during the safety check. Private LAN addresses are allowed so local ntfy, Gotify, or Home Assistant instances work out of the box.
 
@@ -140,6 +140,6 @@ for device in client.devices.list():
 ### Webhooks & Benachrichtigungs-Outbox
 
 Unter **Einstellungen → Webhooks** verschickt GravityLAN Ereignisse an eigene HTTP/HTTPS-Webhooks oder über Vorlagen für **ntfy** und **Gotify** (optionale Zugriffs-Tokens werden verschlüsselt im Vault gespeichert).
-- **Unterstützte Ereignisse:** `device.offline`, `device.new`, `device.ip_changed` und `scan.complete`.
+- **Unterstützte Ereignisse:** `device.offline`, `device.new`, `device.ip_changed`, `device.mac_conflict` und `scan.complete`.
 - **Zuverlässige Zustellung:** Ereignisse landen in einer persistenten Outbox (`notification_outbox`) mit bis zu drei Zustellversuchen; `3xx`-Weiterleitungen werden nicht verfolgt und zählen als Fehlversuch.
 - **SSRF- & DNS-Rebinding-Schutz:** Webhooks dürfen weder den GravityLAN-Host selbst noch Loopback-, Link-Local- oder Cloud-Metadaten-Adressen (`169.254.169.254`) ansprechen, und die Zustellung verbindet sich direkt mit der bei der Sicherheitsprüfung aufgelösten IP-Adresse. Private LAN-Adressen sind erlaubt, sodass lokale ntfy-, Gotify- oder Home-Assistant-Instanzen direkt erreichbar sind.

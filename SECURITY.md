@@ -47,7 +47,7 @@ Logs → Audit records who opened terminals, installed, updated or removed agent
 API tokens, webhooks or the password, exported or imported backups, reset the database, and every login attempt:
 time, caller (browser session, master token or the API token's name), source IP, target and result. Passwords,
 keys, token values and terminal input are never recorded. Entries are kept 90 days, are not part of backups, and
-survive a database reset. Behind a reverse proxy the source IP is the proxy's.
+survive a database reset. Behind a reverse proxy the source IP is the proxy's unless the proxy's address or network is configured in `GRAVITYLAN_TRUSTED_PROXIES`.
 
 ## Reporting a Vulnerability
 

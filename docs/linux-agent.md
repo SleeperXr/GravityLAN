@@ -4,7 +4,7 @@
 
 ## English
 
-The GravityLAN Linux agent ([`agent/gravitylan-agent.py`](../agent/gravitylan-agent.py), current version `0.3.17`) is an optional, dependency-free Python 3 script that runs as a background service on Linux hosts. Network discovery, orbit topology, racks, and the browser SSH terminal work without it.
+The GravityLAN Linux agent ([`agent/gravitylan-agent.py`](../agent/gravitylan-agent.py), current version `0.3.18`; `0.3.17` in the `0.8.0` container image) is an optional, dependency-free Python 3 script that runs as a background service on Linux hosts. Network discovery, orbit topology, racks, and the browser SSH terminal work without it.
 
 ### What the Agent Reports
 
@@ -57,7 +57,7 @@ In a routed VLAN where the GravityLAN container has no Layer-2 interface of its 
 
 ## Deutsch
 
-Der GravityLAN-Linux-Agent ([`agent/gravitylan-agent.py`](../agent/gravitylan-agent.py), aktuelle Version `0.3.17`) ist ein optionales Python-3-Skript ohne externe Abhängigkeiten, das als Hintergrunddienst auf Linux-Hosts läuft. Netzwerkerkennung, Orbit-Topologie, Racks und das Browser-SSH-Terminal funktionieren auch ohne Agenten.
+Der GravityLAN-Linux-Agent ([`agent/gravitylan-agent.py`](../agent/gravitylan-agent.py), aktuelle Version `0.3.18`; `0.3.17` im Container-Image `0.8.0`) ist ein optionales Python-3-Skript ohne externe Abhängigkeiten, das als Hintergrunddienst auf Linux-Hosts läuft. Netzwerkerkennung, Orbit-Topologie, Racks und das Browser-SSH-Terminal funktionieren auch ohne Agenten.
 
 ### Was der Agent meldet
 
