@@ -32,7 +32,7 @@ import {
   type Point,
 } from './orbitModel';
 import { cosmicStarfield, labelRank, labelSize, orbitCenterId, placeLabels, problemBodyIds, radiusOf } from './orbitLayout';
-import { computeFocusSet, findPath, focusSetFromIds, matchBodies, type FocusSet, type TracedPath } from './orbitFocus';
+import { computeFocusSet, findPath, focusSetFromIds, impliedHostBeams, matchBodies, type FocusSet, type TracedPath } from './orbitFocus';
 import { useOrbitViewport } from './useOrbitViewport';
 import { analyseResilience, failoverState } from './orbitResilience';
 import OrbitBodyNode from './OrbitBodyNode.vue';
@@ -749,12 +749,14 @@ function cancelTrace() {
   fitView(true);
 }
 
-const tracedPath = computed<TracedPath | null>(() => (traceFromId.value != null && traceToId.value != null ? findPath(traceFromId.value, traceToId.value, lightBeams.value) : null));
+/** Beams a trace may follow: the drawn ones plus each unlinked VM/container's implied link to its host. */
+const traceBeams = computed(() => [...lightBeams.value, ...impliedHostBeams(bodies.value, lightBeams.value)]);
+const tracedPath = computed<TracedPath | null>(() => (traceFromId.value != null && traceToId.value != null ? findPath(traceFromId.value, traceToId.value, traceBeams.value) : null));
 const traceHops = computed(() => {
   const path = tracedPath.value;
   if (!path) return [];
   return path.bodyIds.map((id, i) => {
-    const beam = i > 0 ? lightBeams.value.find((b) => b.id === path.beamIds[i - 1]) : null;
+    const beam = i > 0 ? traceBeams.value.find((b) => b.id === path.beamIds[i - 1]) : null;
     const body = bodies.value.get(id);
     return { id, label: body ? deviceLabel(body.device) : '?', linkType: beam?.linkType ?? null, interrupted: beam?.interrupted ?? false };
   });
@@ -763,7 +765,7 @@ const traceLayer = computed(() => {
   const path = tracedPath.value;
   if (!path) return { segments: [], hops: [] };
   return {
-    segments: path.beamIds.map((beamId, i) => ({ key: beamId, from: path.bodyIds[i], to: path.bodyIds[i + 1], interrupted: lightBeams.value.find((b) => b.id === beamId)?.interrupted ?? false })),
+    segments: path.beamIds.map((beamId, i) => ({ key: beamId, from: path.bodyIds[i], to: path.bodyIds[i + 1], interrupted: traceBeams.value.find((b) => b.id === beamId)?.interrupted ?? false })),
     hops: path.bodyIds,
   };
 });

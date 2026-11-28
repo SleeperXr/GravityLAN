@@ -5,6 +5,7 @@ import {
   fitTransform,
   findPath,
   focusSetFromIds,
+  impliedHostBeams,
   matchBodies,
   zoomAround,
 } from './orbitFocus';
@@ -131,5 +132,52 @@ describe('findPath', () => {
 
   it('returns null for disconnected bodies', () => {
     expect(findPath(1, 99, beams)).toBeNull();
+  });
+});
+describe('impliedHostBeams', () => {
+  function guestBody(id: number, hostId: number | null, online = true): OrbitBody {
+    return {
+      id,
+      parentId: hostId,
+      kind: 'moon',
+      color: '#123456',
+      device: { id, ip: `10.0.1.${id}`, parent_id: hostId, is_online: online } as OrbitBody['device'],
+    } as OrbitBody;
+  }
+  // client 1 -- switch 2 -- host 3; container 4 and VM 5 run on host 3, VM 5 is also linked to it
+  const net = new Map<number, OrbitBody>([
+    [1, guestBody(1, null)],
+    [2, guestBody(2, null)],
+    [3, guestBody(3, null)],
+    [4, guestBody(4, 3)],
+    [5, guestBody(5, 3)],
+  ]);
+  const drawn = [
+    { id: 20, sourceId: 1, targetId: 2, interrupted: false },
+    { id: 21, sourceId: 2, targetId: 3, interrupted: false },
+    { id: 22, sourceId: 5, targetId: 3, interrupted: false },
+  ] as LightBeam[];
+
+  it('links an unlinked guest to its host, but not a guest that already has a beam to it', () => {
+    const implied = impliedHostBeams(net, drawn);
+    expect(implied).toHaveLength(1);
+    expect(implied[0]).toMatchObject({ id: -4, sourceId: 3, targetId: 4, linkType: 'Host', interrupted: false });
+  });
+
+  it('lets a trace reach an unlinked container through its host', () => {
+    const path = findPath(1, 4, [...drawn, ...impliedHostBeams(net, drawn)])!;
+    expect(path.bodyIds).toEqual([1, 2, 3, 4]);
+    expect(path.beamIds).toEqual([20, 21, -4]);
+    expect(path.broken).toBe(false);
+  });
+
+  it('marks the implied link interrupted when the guest is offline', () => {
+    const offline = new Map(net).set(4, guestBody(4, 3, false));
+    expect(impliedHostBeams(offline, drawn)[0].interrupted).toBe(true);
+  });
+
+  it('skips a guest whose host is not on the map', () => {
+    const lonely = new Map<number, OrbitBody>([[7, guestBody(7, 99)]]);
+    expect(impliedHostBeams(lonely, [])).toEqual([]);
   });
 });

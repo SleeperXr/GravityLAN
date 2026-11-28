@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Path tracing on the Orbit map found no route to a VM or container that has no light beam to its host. A guest with a host (`parent_id`) now reaches the network through it: the trace goes client → … → host → container and lists that last hop as `Host`. It is only implied for tracing; no link is created or drawn otherwise.
+
 ## [0.8.1] - 2026-11-28
 
 ### Added
