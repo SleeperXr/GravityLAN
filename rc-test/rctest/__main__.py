@@ -140,7 +140,11 @@ def main(argv: list[str] | None = None) -> int:
             item.steps.append(Step(MANUAL, NOT_CHECKED))
 
         if args.interactive:
-            print("\nThe lab is still running. Open in your browser (password: " + ctx.password + "):")
+            # The throwaway lab password goes to a file, not the console (and so not into CI or terminal logs)
+            secret = out / "lab-password.txt"
+            secret.write_text(ctx.password + "\n", encoding="utf-8")
+            host_path = f"rc-test/out/{run_id}/lab-password.txt" if lab.in_container() else str(secret)
+            print(f"\nThe lab is still running. Open in your browser; the password is in {host_path}:")
             print("  fresh install    http://127.0.0.1:18080\n  upgraded         http://127.0.0.1:18081\n  restored backup  http://127.0.0.1:18082")
             pending = [i for i in [*rec.items, *changes] if i.result == MANUAL] + by_hand
             ask(pending)
@@ -174,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
             lab.detach_self()
         else:
             lab.down()
+            (out / "lab-password.txt").unlink(missing_ok=True)
     return exit_code
 
 

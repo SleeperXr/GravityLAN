@@ -39,15 +39,16 @@ def setup_wizard(rec: Recorder, base_url: str, subnet: str, password: str, expec
             # Networks: only the lab network, which the wizard must have detected by itself
             main_button = page.get_by_role("button", name=re.compile(r"^(Start Scan|Skip scan)$"))
             expect(main_button).to_be_enabled(timeout=30_000)
-            boxes = page.get_by_role("checkbox")
+            # Docker may also offer the "ui" network (the order of eth0/eth1 varies): tick the lab only
+            rows = page.locator("label").filter(has=page.get_by_role("checkbox"))
             labels = []
-            for i in range(boxes.count()):
-                row = page.locator("label").filter(has=boxes.nth(i))
+            for i in range(rows.count()):
+                row = rows.nth(i)
                 text = row.inner_text()
                 labels.append(text.split("\n")[0])
-                wanted = subnet in text
-                if boxes.nth(i).is_checked() != wanted:
-                    boxes.nth(i).click()
+                box = row.get_by_role("checkbox")
+                if box.is_checked() != (subnet in text):
+                    box.click()
             rec.check(subnet in labels, f"wizard detects the lab network {subnet}", f"offered: {labels}")
             if subnet not in labels:
                 page.locator("#setup-extra-network").fill(subnet)

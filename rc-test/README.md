@@ -49,7 +49,7 @@ Always by hand (the lab cannot do it): your real LAN with L2/ARP, VLANs and the 
 Unraid, HTTPS behind your reverse proxy, how GravityUI looks, and the minimum time on `:next`. With `-Interactive`
 the runner asks for each of them at the end, while the lab is still up: the instances are on
 <http://127.0.0.1:18080> (fresh), <http://127.0.0.1:18081> (upgraded) and <http://127.0.0.1:18082> (restored),
-with the password the runner prints.
+with the password in `rc-test/out/<run>/lab-password.txt` (removed when the lab goes down).
 
 ## Real data
 
