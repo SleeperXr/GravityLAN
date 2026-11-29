@@ -118,7 +118,11 @@
       "zoom_out": "Zoom out",
       "fit": "Show whole system",
       "live": "{{online}} of {{total}} devices online",
-      "assigned_to": "Now orbits {{parent}}"
+      "assigned_to": "Now orbits {{parent}}",
+      "virtualize": "Host links to Virtual ({{count}})",
+      "virtualize_title": "Switch host links to Virtual",
+      "virtualize_confirm": "{{count}} links between a host and its VMs or containers carry a cable type such as 10GbE. They are really a virtual bridge inside the host. Switch them to “Virtual”? The links stay, only their type changes.",
+      "virtualize_done": "{{count}} host links switched to Virtual"
     },
     "lines": {
       "title": "Network orbits",
@@ -506,7 +510,8 @@
       "network": "Network colour",
       "fiber": "Fibre",
       "for": "Colour for {{type}}",
-      "reset": "Network colour"
+      "reset": "Network colour",
+      "virtual": "Virtual"
     },
     "tutorials": {
       "title": "Tutorials",

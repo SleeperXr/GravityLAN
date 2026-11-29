@@ -7,6 +7,7 @@ import {
   computeLightBeams,
   computeOrbitRings,
   findDropTargetBody,
+  hostGuestLinksToConvert,
   inferLinkType,
   LINK_TYPES,
   linkCount,
@@ -335,5 +336,37 @@ describe('inferLinkType', () => {
 
   it.each([[{ is_ap: true }, {}], [{}, { is_ap: true }], [{ is_wlan: true }, {}], [{}, { is_wlan: true }]])('is WLAN for %j / %j', (a, b) => {
     expect(inferLinkType(a, b)).toBe('WLAN');
+  });
+
+  it('is Virtual between a host and its own VM or container, in either order', () => {
+    const host = { id: 3, parent_id: null };
+    const guest = { id: 7, parent_id: 3, is_wlan: true };
+    expect(inferLinkType(guest, host)).toBe('Virtual');
+    expect(inferLinkType(host, guest)).toBe('Virtual');
+    expect(inferLinkType(guest, { id: 4, parent_id: null })).toBe('WLAN');
+  });
+});
+
+describe('host-guest links', () => {
+  const host = makeDevice({ id: 1, ip: '10.0.0.1', device_type: 'router' });
+  const unraid = makeDevice({ id: 2, ip: '10.0.0.2', device_type: 'server' });
+  const container = makeDevice({ id: 3, ip: '10.0.0.3', parent_id: 2, virtual_type: 'docker' });
+  const vm = makeDevice({ id: 4, ip: '10.0.0.4', parent_id: 2, virtual_type: 'vm' });
+  const byId = new Map([host, unraid, container, vm].map((d) => [d.id, d]));
+  const links = [
+    { id: 10, source_id: 1, target_id: 2, link_type: '10GbE' },
+    { id: 11, source_id: 2, target_id: 3, link_type: '10GbE' },
+    { id: 12, source_id: 4, target_id: 2, link_type: 'Virtual' },
+  ] as OrbitLink[];
+
+  it('offers only cable-typed links between a host and its guests for switching', () => {
+    expect(hostGuestLinksToConvert(links, byId).map((l) => l.id)).toEqual([11]);
+  });
+
+  it('draws a Virtual link as virtual, never as a backbone bridge', () => {
+    const bodies = resolveOrbitSystem([host, unraid, container, vm], links, new Set([1]));
+    const beams = computeLightBeams(links, bodies);
+    expect(beams.find((b) => b.id === 12)).toMatchObject({ isVirtual: true, isPrimaryBridge: false });
+    expect(beams.find((b) => b.id === 11)!.isVirtual).toBe(false);
   });
 });

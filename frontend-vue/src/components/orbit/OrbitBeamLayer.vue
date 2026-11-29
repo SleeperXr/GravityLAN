@@ -3,10 +3,12 @@ import { computed } from 'vue';
 import { orbitInk, type LightBeam, type Point } from './orbitModel';
 import { beamPath } from './orbitLayout';
 import { t } from '@/i18n';
+import { linkTypeLabel } from './linkTypeLabel';
 
 /**
  * Light beams (topology links) between bodies. Beams between bodies on rings around the same
- * star bend along the orbit; offline ends turn the beam red and dotted, WLAN beams are dashed.
+ * star bend along the orbit; offline ends turn the beam red and dotted, WLAN beams are dashed. A virtual
+ * link (a host's bridge to its VM or container) is thin and faint and carries no photon: there is no cable.
  * Also draws the beam being dragged out in edit mode and a traced path.
  */
 const props = defineProps<{
@@ -40,9 +42,11 @@ const idleBackup = (beam: LightBeam) => beam.isBackup && !beam.failover;
 const dashOf = (beam: LightBeam) =>
   beam.interrupted ? '2 9' : beam.failover ? '10 5' : beam.isBackup ? '3 7' : beam.isWireless ? '6 6' : undefined;
 /** Photons travel only along beams that are not backups: a backup's traffic is never measured */
-const showPhoton = (beam: LightBeam) => !beam.interrupted && !beam.isBackup;
-const labelOf = (beam: LightBeam) =>
-  beam.failover ? `${t('gv.plan.backup_needed')} · ${beam.linkType}` : beam.isBackup ? `${t('gv.plan.backup')} · ${beam.linkType}` : beam.linkType;
+const showPhoton = (beam: LightBeam) => !beam.interrupted && !beam.isBackup && !beam.isVirtual;
+const labelOf = (beam: LightBeam) => {
+  const type = linkTypeLabel(beam.linkType);
+  return beam.failover ? `${t('gv.plan.backup_needed')} · ${type}` : beam.isBackup ? `${t('gv.plan.backup')} · ${type}` : type;
+};
 /** The pill grows with its label (11 px mono, about 6.7 px per character) */
 const pillWidth = (beam: LightBeam) => Math.max(44, Math.round(labelOf(beam).length * 6.7 + 14));
 </script>
@@ -65,7 +69,7 @@ const pillWidth = (beam: LightBeam) => Math.max(44, Math.round(labelOf(beam).len
         fill="none"
         :stroke="colourOf(beam)"
         :style="width(selectedId === beam.id ? 9 : beam.isPrimaryBridge ? 6 : 4)"
-        :stroke-opacity="selectedId === beam.id ? 0.38 : beam.failover ? 0.32 : beam.interrupted || beam.isBackup ? 0.08 : 0.2"
+        :stroke-opacity="selectedId === beam.id ? 0.38 : beam.failover ? 0.32 : beam.interrupted || beam.isBackup || beam.isVirtual ? 0.08 : 0.2"
         stroke-linecap="round"
       />
       <!-- Core line -->
@@ -73,9 +77,9 @@ const pillWidth = (beam: LightBeam) => Math.max(44, Math.round(labelOf(beam).len
         :d="d"
         fill="none"
         :stroke="colourOf(beam)"
-        :style="width(selectedId === beam.id ? 3.2 : beam.failover ? 2.4 : beam.isBackup ? 1.3 : beam.isPrimaryBridge ? 2.2 : 1.4)"
+        :style="width(selectedId === beam.id ? 3.2 : beam.failover ? 2.4 : beam.isBackup || beam.isVirtual ? 1.1 : beam.isPrimaryBridge ? 2.2 : 1.4)"
         :stroke-dasharray="dashOf(beam)"
-        :stroke-opacity="beam.interrupted ? 0.65 : idleBackup(beam) ? 0.6 : 0.9"
+        :stroke-opacity="beam.interrupted ? 0.65 : idleBackup(beam) ? 0.6 : beam.isVirtual && selectedId !== beam.id ? 0.45 : 0.9"
         stroke-linecap="round"
       />
       <!-- Photon travelling along live beams -->

@@ -2,6 +2,7 @@
 import { computed, onMounted } from 'vue';
 import { Check, RotateCcw } from 'lucide-vue-next';
 import { LINK_TYPES } from '@/components/orbit/orbitModel';
+import { linkTypeLabel } from '@/components/orbit/linkTypeLabel';
 import { useAppearance } from '@/stores/appearance';
 import { useToast } from '@/composables/useToast';
 import { useTheme } from '@/composables/useTheme';
@@ -25,7 +26,7 @@ const palette = computed(() => {
 
 const custom = (type: string) => appearance.linkTypeColors[type] ?? null;
 const toHex = (color: string | null) => (color && /^#[0-9a-f]{6}$/i.test(color) ? color : '#2ec4a6');
-const label = (type: string) => (type === 'Fiber' ? t('gv.link_types.fiber') : type);
+const label = linkTypeLabel;
 
 async function choose(type: string, color: string | null) {
   try {

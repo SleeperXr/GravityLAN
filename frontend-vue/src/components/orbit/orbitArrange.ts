@@ -3,7 +3,7 @@
  * a hub, turned into orbit roles and topology links. The assistant applies the plan and then lays the map out.
  */
 import type { Device } from '@/types';
-import { isBackupLink, isNetworkGear, type OrbitBody, type OrbitLink, type OrbitRole, type OrbitRoles } from './orbitModel';
+import { isBackupLink, isHostGuestPair, isNetworkGear, VIRTUAL_LINK_TYPE, type OrbitBody, type OrbitLink, type OrbitRole, type OrbitRoles } from './orbitModel';
 
 /** What the user picks per device; "auto" leaves the decision to the map. */
 export type ArrangeKind = 'auto' | 'star' | 'switch' | 'ap' | 'host' | 'client';
@@ -94,7 +94,8 @@ export function planArrange(
     if (shared && isBackupLink(shared)) promoteLinkIds.push(shared.id);
     if (!shared) {
       const wireless = kindOf(parentId) === 'ap' || kindOf(id) === 'ap' || Boolean(bodies.get(id)!.device.is_wlan);
-      createLinks.push({ source_id: parentId, target_id: id, link_type: wireless ? 'WLAN' : '1GbE' });
+      const guest = isHostGuestPair(bodies.get(id)!.device, bodies.get(parentId)!.device);
+      createLinks.push({ source_id: parentId, target_id: id, link_type: guest ? VIRTUAL_LINK_TYPE : wireless ? 'WLAN' : '1GbE' });
     }
   }
   return { roles, removeLinkIds: [...removeLinkIds], promoteLinkIds, createLinks };

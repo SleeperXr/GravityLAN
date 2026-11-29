@@ -2,7 +2,7 @@
  * Pure helpers for Orbit map interaction (focus mode, search, viewport fitting).
  * Kept free of Vue/DOM so they stay unit-testable.
  */
-import type { LightBeam, OrbitBody, Point } from './orbitModel';
+import { VIRTUAL_LINK_TYPE, type LightBeam, type OrbitBody, type Point } from './orbitModel';
 
 export interface FocusSet {
   /** Body ids that stay fully visible. */
@@ -192,6 +192,35 @@ function bfsPath(fromId: number, toId: number, beams: LightBeam[]): TracedPath |
     }
   }
   return null;
+}
+
+/**
+ * A VM or container (device with a host in `parent_id`) that has no light beam to its host still reaches the
+ * network through it. For path tracing it gets an implied beam to the host, with a negative id (never a link id).
+ */
+export function impliedHostBeams(bodies: Map<number, OrbitBody>, beams: LightBeam[]): LightBeam[] {
+  const linked = new Set(beams.map((b) => `${Math.min(b.sourceId, b.targetId)}:${Math.max(b.sourceId, b.targetId)}`));
+  const implied: LightBeam[] = [];
+  for (const guest of bodies.values()) {
+    const hostId = guest.device.parent_id;
+    if (hostId == null || hostId === guest.id) continue;
+    const host = bodies.get(hostId);
+    if (!host || linked.has(`${Math.min(guest.id, hostId)}:${Math.max(guest.id, hostId)}`)) continue;
+    implied.push({
+      id: -guest.id,
+      sourceId: hostId,
+      targetId: guest.id,
+      linkType: VIRTUAL_LINK_TYPE,
+      color: host.color,
+      interrupted: !guest.device.is_online || !host.device.is_online,
+      isWireless: false,
+      isPrimaryBridge: false,
+      isVirtual: true,
+      isBackup: false,
+      failover: false,
+    });
+  }
+  return implied;
 }
 
 /**

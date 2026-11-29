@@ -182,8 +182,8 @@ const old = (() => {
     return result;
   }
 
-  function computeLightBeams(links: OrbitLink[], bodies: Map<number, OrbitBody>, typeColors: Record<string, string> = {}, activeBackupIds: ReadonlySet<number> = new Set()): LightBeam[] {
-    const beams: LightBeam[] = [];
+  function computeLightBeams(links: OrbitLink[], bodies: Map<number, OrbitBody>, typeColors: Record<string, string> = {}, activeBackupIds: ReadonlySet<number> = new Set()): Omit<LightBeam, 'isVirtual'>[] {
+    const beams: Omit<LightBeam, 'isVirtual'>[] = [];
     for (const l of links) {
       const a = bodies.get(l.source_id);
       const b = bodies.get(l.target_id);
@@ -337,6 +337,11 @@ function scenario(seed: number) {
   return { devices, links, gatewayIds, roles, positions, typeColors, activeBackupIds, drags };
 }
 
+const withoutVirtualFlag = (beam: LightBeam): Omit<LightBeam, 'isVirtual'> => {
+  const { isVirtual: _virtual, ...rest } = beam;
+  return rest;
+};
+
 const plain = (bodies: Map<number, OrbitBody>) =>
   [...bodies.entries()].map(([id, b]) => [id, { ...b, device: b.device.id }]);
 
@@ -350,7 +355,10 @@ describe('orbit model refactor keeps every result', () => {
       expect(plain(now), `seed ${seed}: bodies`).toEqual(plain(before));
       bodiesChecked += now.size;
 
-      expect(computeLightBeams(s.links, now, s.typeColors, s.activeBackupIds), `seed ${seed}: beams`).toEqual(
+      // The frozen model predates the Virtual link type, which these scenarios never use: no beam is virtual
+      const beams = computeLightBeams(s.links, now, s.typeColors, s.activeBackupIds);
+      expect(beams.some((beam) => beam.isVirtual), `seed ${seed}: virtual beams`).toBe(false);
+      expect(beams.map(withoutVirtualFlag), `seed ${seed}: beams`).toEqual(
         old.computeLightBeams(s.links, before, s.typeColors, s.activeBackupIds),
       );
       expect(computeOrbitRings(now, s.positions), `seed ${seed}: rings`).toEqual(old.computeOrbitRings(before, s.positions));
