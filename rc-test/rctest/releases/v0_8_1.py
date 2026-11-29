@@ -1,4 +1,4 @@
-"""0.8.1: agent host pinning, IP/MAC conflict alerts, cross-origin writes, sessions, setup lock."""
+"""0.8.1: agent host pinning, IP/MAC conflict alerts, cross-origin writes, sessions, setup lock, Orbit links."""
 
 from __future__ import annotations
 
@@ -192,10 +192,105 @@ def deploy_staging(ctx: Context) -> None:
     rec.skip("a link planted in /tmp is covered by unit tests (test_agent_deployer_steps)")
 
 
+# Orbit map (#293, #294): the beams are drawn by GravityUI, so the lab prepares a host with guests on the
+# upgraded instance and checks what the API stores; how the map looks and behaves is asked by hand
+ORBIT_HINT = "Orbit map of the upgraded instance (http://127.0.0.1:18081)"
+
+
+def orbit_scenario(ctx: Context) -> dict | None:
+    """RC NAS as host with three guests: RC Web (seeded 10GbE beam), the webhook box (Virtual beam), agent host (no beam)."""
+    if "orbit" in ctx.state:
+        return ctx.state["orbit"]
+    rec = ctx.rec
+    c = ctx.client("upgrade")
+    by_ip = {d["ip"]: d for d in c.devices()}
+    try:
+        host, web, box, agent = (by_ip[IP[k]] for k in ("dev-nas", "dev-web", "webhook", "agent-host"))
+    except KeyError as exc:
+        rec.fail(f"the upgraded instance misses a lab device ({exc})")
+        ctx.state["orbit"] = None
+        return None
+    c.patch(f"/api/devices/{host['id']}", {"is_host": True})
+    for guest in (web, box, agent):
+        c.patch(f"/api/devices/{guest['id']}", {"parent_id": host["id"]})
+    links = c.get("/api/topology/links")
+
+    def between(a: int, b: int) -> list[dict]:
+        return [l for l in links if {l["source_id"], l["target_id"]} == {a, b}]
+
+    cable = next(iter(between(web["id"], host["id"])), None)
+    virtual = next(iter(between(box["id"], host["id"])), None) or c.post(
+        "/api/topology/links", {"source_id": box["id"], "target_id": host["id"], "link_type": "Virtual"})
+    for link in between(agent["id"], host["id"]):
+        c.request("DELETE", f"/api/topology/links/{link['id']}")
+    orbit = {"host": host, "web": web, "box": box, "agent": agent, "cable": cable, "virtual": virtual}
+    ctx.state["orbit"] = orbit
+    rec.ok(f"{host.get('display_name') or host['ip']} is a host; guests: {web.get('display_name') or web['ip']} "
+           f"(10GbE beam), {IP['webhook']} (Virtual beam), {IP['agent-host']} (no beam)")
+    return orbit
+
+
+def orbit_multi_select(ctx: Context) -> None:
+    rec = ctx.rec
+    orbit = orbit_scenario(ctx)
+    if not orbit:
+        return
+    if not orbit["cable"]:
+        rec.fail("the seeded 10GbE beam between RC Web and RC NAS is missing after the upgrade")
+        return
+    c = ctx.client("upgrade")
+    # What the link inspector sends for several beams: one PATCH per beam with the shared fields
+    ids = [orbit["cable"]["id"], orbit["virtual"]["id"]]
+    for link_id in ids:
+        c.patch(f"/api/topology/links/{link_id}", {"color": "#ff8800", "role": "backup"})
+    stored = {l["id"]: l for l in c.get("/api/topology/links")}
+    rec.check(all(stored[i]["color"] == "#ff8800" and stored[i]["role"] == "backup" for i in ids),
+              "colour and role set on two beams one after another are stored for both")
+    for link_id in ids:
+        c.patch(f"/api/topology/links/{link_id}", {"color": None, "role": "primary"})
+    rec.manual(f"{ORBIT_HINT}, edit mode: Ctrl+click both beams at RC NAS; the inspector shows the type as mixed, "
+               "a colour or role set there changes both, and deleting both asks first (cancel it)")
+
+
+def orbit_virtual_links(ctx: Context) -> None:
+    rec = ctx.rec
+    orbit = orbit_scenario(ctx)
+    if not orbit:
+        return
+    c = ctx.client("upgrade")
+    stored = {l["id"]: l for l in c.get("/api/topology/links")}
+    rec.check(stored.get(orbit["virtual"]["id"], {}).get("link_type") == "Virtual",
+              "a beam of type Virtual is stored and listed as Virtual")
+    if orbit["cable"]:
+        rec.check(stored.get(orbit["cable"]["id"], {}).get("link_type") == "10GbE",
+                  "the seeded host-guest beam still carries 10GbE (the map should offer to switch it)")
+    rec.manual(f"{ORBIT_HINT}: the Virtual beam at RC NAS is thin and faint, without photons or speed pill; "
+               "edit mode offers to switch the 10GbE beam RC Web-RC NAS to Virtual, after a confirmation the beam "
+               "stays and only its type changes; a new beam drawn from a guest to RC NAS starts as Virtual; "
+               "Settings has a colour for Virtual")
+
+
+def orbit_trace_guest(ctx: Context) -> None:
+    rec = ctx.rec
+    orbit = orbit_scenario(ctx)
+    if not orbit:
+        return
+    c = ctx.client("upgrade")
+    agent = c.get(f"/api/devices/{orbit['agent']['id']}")
+    beams = [l for l in c.get("/api/topology/links")
+             if {l["source_id"], l["target_id"]} == {orbit["agent"]["id"], orbit["host"]["id"]}]
+    rec.check(agent.get("parent_id") == orbit["host"]["id"] and not beams,
+              f"{IP['agent-host']} is a guest of RC NAS without a beam to it")
+    rec.manual(f"{ORBIT_HINT}: trace the path from RC Web to {IP['agent-host']}; it is found and its last hop "
+               "RC NAS -> guest reads Virtual, and no beam is drawn or saved for it")
+
+
 CHANGES = [
     Change("Agent host-identity pinning", host_pinning),
     Change("Webhook and notification event `device.mac_conflict`", mac_conflict),
     Change("Isolated CI container smoke test", covered="runs in CI (build-docker job)"),
+    Change("Several light beams can be edited at once on the Orbit map", orbit_multi_select),
+    Change("Link type **Virtual**", orbit_virtual_links),
     Change("A device with an open MAC conflict, whose presence is not probed", covered="checked with device.mac_conflict above (presence_frozen)"),
     Change("Security documentation aligned", covered="documentation only"),
     Change("A service outage on a device with an open MAC conflict", conflict_service_outage),
@@ -204,6 +299,7 @@ CHANGES = [
     Change("Password checks and hashing", responsive_during_logins),
     Change("Expired browser sessions are removed", bounded_sessions),
     Change("First-run setup completion", setup_serialized),
+    Change("Path tracing on the Orbit map", orbit_trace_guest),
 ]
 
 MANUAL = [
