@@ -18,11 +18,13 @@ const props = defineProps<{
   /** Centre a beam bends around (the shared star), or null for a straight beam */
   centreOf: (beam: LightBeam) => Point | null;
   dim: (id: number) => number;
-  selectedId: number | null;
+  /** Beams selected in edit mode (several with Ctrl/Cmd-click) */
+  selectedIds: number[];
   animated: boolean;
   connecting: { from: Point; to: Point } | null;
   trace: { segments: { key: number; from: number; to: number; interrupted: boolean }[]; hops: number[] };
 }>();
+const isSelected = (beam: LightBeam) => props.selectedIds.includes(beam.id);
 const emit = defineEmits<{ select: [id: number, e: MouseEvent] }>();
 
 const paths = computed(() =>
@@ -68,8 +70,8 @@ const pillWidth = (beam: LightBeam) => Math.max(44, Math.round(labelOf(beam).len
         :d="d"
         fill="none"
         :stroke="colourOf(beam)"
-        :style="width(selectedId === beam.id ? 9 : beam.isPrimaryBridge ? 6 : 4)"
-        :stroke-opacity="selectedId === beam.id ? 0.38 : beam.failover ? 0.32 : beam.interrupted || beam.isBackup || beam.isVirtual ? 0.08 : 0.2"
+        :style="width(isSelected(beam) ? 9 : beam.isPrimaryBridge ? 6 : 4)"
+        :stroke-opacity="isSelected(beam) ? 0.38 : beam.failover ? 0.32 : beam.interrupted || beam.isBackup || beam.isVirtual ? 0.08 : 0.2"
         stroke-linecap="round"
       />
       <!-- Core line -->
@@ -77,9 +79,9 @@ const pillWidth = (beam: LightBeam) => Math.max(44, Math.round(labelOf(beam).len
         :d="d"
         fill="none"
         :stroke="colourOf(beam)"
-        :style="width(selectedId === beam.id ? 3.2 : beam.failover ? 2.4 : beam.isBackup || beam.isVirtual ? 1.1 : beam.isPrimaryBridge ? 2.2 : 1.4)"
+        :style="width(isSelected(beam) ? 3.2 : beam.failover ? 2.4 : beam.isBackup || beam.isVirtual ? 1.1 : beam.isPrimaryBridge ? 2.2 : 1.4)"
         :stroke-dasharray="dashOf(beam)"
-        :stroke-opacity="beam.interrupted ? 0.65 : idleBackup(beam) ? 0.6 : beam.isVirtual && selectedId !== beam.id ? 0.45 : 0.9"
+        :stroke-opacity="beam.interrupted ? 0.65 : idleBackup(beam) ? 0.6 : beam.isVirtual && !isSelected(beam) ? 0.45 : 0.9"
         stroke-linecap="round"
       />
       <!-- Photon travelling along live beams -->
@@ -94,7 +96,7 @@ const pillWidth = (beam: LightBeam) => Math.max(44, Math.round(labelOf(beam).len
         class="photon-pulse"
       />
       <!-- Link type at the middle of the beam -->
-      <g v-if="beam.linkType && (beam.isPrimaryBridge || beam.failover || selectedId === beam.id)" :transform="`translate(${mid.x}, ${mid.y})`">
+      <g v-if="beam.linkType && (beam.isPrimaryBridge || beam.failover || isSelected(beam))" :transform="`translate(${mid.x}, ${mid.y})`">
         <rect
           :x="-pillWidth(beam) / 2"
           y="-9"
@@ -102,7 +104,7 @@ const pillWidth = (beam: LightBeam) => Math.max(44, Math.round(labelOf(beam).len
           height="18"
           rx="9"
           fill="var(--gl-surface)"
-          :stroke="selectedId === beam.id ? 'var(--gl-fg)' : beam.failover ? 'var(--gl-warn)' : 'var(--gl-line-strong)'"
+          :stroke="isSelected(beam) ? 'var(--gl-fg)' : beam.failover ? 'var(--gl-warn)' : 'var(--gl-line-strong)'"
           stroke-width="1"
           :stroke-dasharray="idleBackup(beam) ? '3 3' : undefined"
         />

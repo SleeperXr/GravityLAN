@@ -122,7 +122,13 @@
       "virtualize": "Host links to Virtual ({{count}})",
       "virtualize_title": "Switch host links to Virtual",
       "virtualize_confirm": "{{count}} links between a host and its VMs or containers carry a cable type such as 10GbE. They are really a virtual bridge inside the host. Switch them to “Virtual”? The links stay, only their type changes.",
-      "virtualize_done": "{{count}} host links switched to Virtual"
+      "virtualize_done": "{{count}} host links switched to Virtual",
+      "links_selected": "{{count}} light beams selected",
+      "links_multi_hint": "Changes apply to all selected",
+      "mixed": "Mixed",
+      "multi_select_hint": "Ctrl/⌘ + click on a light beam adds it to the selection or takes it out again.",
+      "delete_links_title": "Delete light beams",
+      "delete_links_confirm": "Delete {{count}} selected light beams?"
     },
     "lines": {
       "title": "Network orbits",
