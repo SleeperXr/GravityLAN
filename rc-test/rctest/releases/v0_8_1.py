@@ -248,6 +248,9 @@ def orbit_multi_select(ctx: Context) -> None:
               "colour and role set on two beams one after another are stored for both")
     for link_id in ids:
         c.patch(f"/api/topology/links/{link_id}", {"color": None, "role": "primary"})
+    stored = {l["id"]: l for l in c.get("/api/topology/links")}
+    rec.check(all(stored[i]["color"] is None and stored[i]["role"] == "primary" for i in ids),
+              "and both reset again (no colour, primary)")
     rec.manual(f"{ORBIT_HINT}, edit mode: Ctrl+click both beams at RC NAS; the inspector shows the type as mixed, "
                "a colour or role set there changes both, and deleting both asks first (cancel it)")
 
@@ -266,7 +269,8 @@ def orbit_virtual_links(ctx: Context) -> None:
                   "the seeded host-guest beam still carries 10GbE (the map should offer to switch it)")
     rec.manual(f"{ORBIT_HINT}: the Virtual beam at RC NAS is thin and faint, without photons or speed pill; "
                "edit mode offers to switch the 10GbE beam RC Web-RC NAS to Virtual, after a confirmation the beam "
-               "stays and only its type changes; a new beam drawn from a guest to RC NAS starts as Virtual; "
+               f"stays and only its type changes; a new beam drawn from {IP['agent-host']} to RC NAS starts as Virtual "
+               "(delete it again, the path tracing check needs that guest without a beam); "
                "Settings has a colour for Virtual")
 
 
