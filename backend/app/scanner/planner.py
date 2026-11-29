@@ -23,7 +23,7 @@ from app.scanner.presence import (
     update_interface_presence,
 )
 from app.services.cache_service import discovery_cache, dashboard_cache, topology_cache
-from app.services.mac_observations import collect_usable_macs_by_ip, macs_differ
+from app.services.mac_observations import collect_usable_macs_by_ip, macs_differ, open_conflict_device_ids
 
 logger = logging.getLogger(__name__)
 
@@ -154,9 +154,13 @@ async def _cleanup_devices(
 ):
     """Count a miss for devices absent from the scan; they go offline only at the threshold."""
     res_dev = await db.execute(select(Device).where(Device.is_online == True))
+    devices = res_dev.scalars().all()
+    # An open MAC conflict freezes presence until it is adopted, dismissed or cleared by a clean
+    # sighting of the documented MAC (applied by the sync before this cleanup)
+    frozen_ids = await open_conflict_device_ids(db, [dev.id for dev in devices])
     missing = []
-    for dev in res_dev.scalars().all():
-        if not _ip_in_any_subnet(dev.ip, subnets):
+    for dev in devices:
+        if not _ip_in_any_subnet(dev.ip, subnets) or dev.id in frozen_ids:
             continue
         if alive_macs_by_ip and any(macs_differ(dev.mac, m) for m in alive_macs_by_ip.get(dev.ip, ())):
             # Another valid MAC answered at dev.ip in this scan: stay neutral (no register_seen,
