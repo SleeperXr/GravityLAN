@@ -2,7 +2,7 @@
 
 Where GravityLAN is heading, what is decided, and what is deliberately not on the list. Worked out in
 October 2026 and updated with every work package that lands. Releases follow [RELEASING.md](RELEASING.md),
-so no version numbers are promised here.
+so no dates are promised here; the road to 1.0 is described by criteria, not by a deadline.
 
 GravityLAN stays a **homelab tool**: one container, SQLite, a trusted home network. Ideas that would turn
 it into an enterprise platform (SIEM export, signed audit trails, network access control) are out of scope.
@@ -13,10 +13,12 @@ it into an enterprise platform (SIEM export, signed audit trails, network access
 |---|---|---|
 | 0 · Release foundation | Calm, reproducible releases | ✅ done |
 | 1 · One interface | GravityUI only | ✅ done; React removed (AP-14) |
-| 2 · Safer administration | A logged-in session alone is no longer root on every host | 🟡 in progress |
+| 2 · Safer administration | A logged-in session alone is no longer root on every host | ✅ done |
 | 3 · Events | Reliable notifications about new devices and changes | ✅ done |
+| 4 · Road to 1.0 | The scope stands, the interfaces are stable, updates no longer break a setup | 🟡 planned |
 
-**Release state:** `:latest` is 0.8.0, the rc.3 image (`90bf9fc`) re-tagged on 2026-11-25; `:next` is still 0.8.0-rc.3, the same image. Everything merged to `main` after rc.3 is `[Unreleased]` and goes into 0.8.1.
+**Release state:** `:latest` is 0.8.0, the rc.3 image (`90bf9fc`) re-tagged on 2026-11-25. `:next` is 0.8.1-rc.1, tagged
+on 2026-11-29; it migrates the database and changes how agents report, so it stays on `:next` for at least seven days.
 
 ## Phase 0 · Release foundation ✅
 
@@ -34,7 +36,7 @@ it into an enterprise platform (SIEM export, signed audit trails, network access
 - GravityUI has its own copies of the API client, types and texts (no shared folder with React).
 - The unused scan profiles are gone.
 
-## Phase 2 · Safer administration 🟡
+## Phase 2 · Safer administration ✅
 
 - ✅ **AP-11 Audit log** under Logs, next to the live log: who did what, from where, to which device,
   with which result. Kept 90 days; never secrets or terminal input; not part of backups.
@@ -54,6 +56,73 @@ it into an enterprise platform (SIEM export, signed audit trails, network access
 - ✅ Acceptance: a new device seen by three scans sends exactly one notification (PR A).
 - ✅ Delivery through an outbox with up to three attempts; ntfy and Gotify presets next to webhooks (PR B).
 
+## Phase 4 · Road to 1.0 🟡
+
+The feature roadmap is done. 1.0 is not one more feature but a promise: **the scope stands, the base is stable, and
+an update within 1.x does not break your setup.** Phase 4 therefore only stabilises and finishes; it has no deadline.
+
+### Feature freeze
+
+- 0.8.x gets fixes only. 0.8.1 finishes its time on `:next` as usual.
+- From 0.9.0 on, no new feature blocks before 1.0. What comes up meanwhile goes to [After 1.0 · Ideas](#after-10--ideas);
+  small fixes and polish of existing features stay welcome.
+
+### 0.9 · Breaking changes and the last hardening
+
+0.9 is the place for everything that would be awkward to change after 1.0. Each item ends in a decision that is either
+built in 0.9 or moved after 1.0 on purpose, and both are written down under [Decisions](#decisions).
+
+**Supply chain and secrets** (the deferred items that matter most to people who run the image)
+- **`VAULT_KEY_FILE`:** read the vault key from a file, so Docker and Compose secrets work. Today the key is either
+  `data/ssh_vault.key` next to the database (the default) or the environment variable `GRAVITYLAN_VAULT_KEY`; a
+  backup of the data directory therefore holds the key and the encrypted secrets together.
+- **Image attestations:** build provenance (and an SBOM) for the images from `release.yml`, attached to the image
+  digest, so the re-tagged release image carries the attestation of the tested RC image.
+- **Signed agent assets:** AP-10 checks the installer against a SHA-256 (integrity, not origin). Whether 1.0 needs a
+  signature on top is an [open question](#open-questions).
+
+**Interfaces to settle** (check once that they are named and shaped as they should be for years)
+- **REST API** (`/api/…`, no version prefix) and the `gravitylan_api` client: which endpoints count as stable and
+  documented in [api-and-integrations.md](api-and-integrations.md), which stay internal to GravityUI.
+- **Environment variables:** names and defaults as listed in [configuration.md](configuration.md); remove or rename
+  what should not live on (for example the `FORWARDED_ALLOW_IPS` fallback of `GRAVITYLAN_TRUSTED_PROXIES`).
+- **JSON backup format:** a backup carries only the app version today, no format version of its own. Decide before
+  1.0 whether it gets one, so a later import can tell formats apart without guessing from the app version.
+- **Agent protocol:** deferred "until the first incompatible agent API change". Whether 1.0 starts with an explicit
+  version anyway is an [open question](#open-questions).
+- **Database schema:** migrations go on after 1.0; what 1.0 adds is the promise below that every 1.x upgrades from
+  any earlier 1.x (and from the frozen 0.8.x and 0.9.x databases).
+
+**Security defaults to decide** (all [open questions](#open-questions), not decided here)
+- Keep or phase out stored SSH passwords, now that password confirmation (AP-12) is in use.
+- Whether `GRAVITYLAN_SSH_STRICT_MODE` stays off by default. Off means an agent deploy or package update learns an
+  unknown host key on first contact (TOFU) and refuses a later change; on means it refuses unknown hosts unless
+  their key was pre-seeded or confirmed in the terminal. The browser terminal always asks, independent of the setting.
+- The setup window: on the first start and after a database reset, whoever opens the setup wizard first sets the
+  admin password. Since 0.8.1 the setup can no longer be completed twice at once, but the window itself stays
+  open. Option: an optional start token (environment variable or a one-time code in the log) that the wizard asks for.
+
+### Definition of done for 1.0.0
+
+1.0.0 is tagged when all of these hold, not on a date:
+
+1. **No open breaking change:** every 0.9 item above is decided and either landed or moved after 1.0 in writing, so
+   the database schema, REST API, environment variables, backup format and agent protocol are what 1.x keeps.
+2. **No known open security issue:** no open advisory or private report without a released fix, and the last
+   security fix has been out in a release for a while.
+3. **A proven release candidate:** `1.0.0-rc.1` (or a later rc) spends at least seven days on `:next`; `rc-test` is
+   green, including the upgrade from every frozen release database and from a copy of real data of your own homelab
+   (`-RealData`), and an agent of the previous version keeps reporting.
+4. **The 1.x promise is written down** in [RELEASING.md](RELEASING.md): within 1.x no breaking change to environment
+   variables, the documented API or the backup format, and an upgrade path from any 1.x; anything breaking waits for 2.0.
+5. **Docs and metadata in sync:** README and README.de badges, this roadmap, `CHANGELOG.md`, the Unraid template
+   (`<Changes>`) and [configuration.md](configuration.md) all describe the final state.
+
+### After 1.0
+
+Maintenance mode is the goal, not a failure: bug fixes, dependency and security updates, and now and then a small
+extension. Being finished and reliable is what people want from a homelab tool.
+
 ## Decisions
 
 **Accepted**
@@ -68,14 +137,26 @@ it into an enterprise platform (SIEM export, signed audit trails, network access
 - Checking scan targets against an allow-list: the size limits stay the only bound.
 - Encrypting the SQLite database.
 
-**Deferred**
+**Deferred** (weighed in Phase 4, before 1.0)
 - An agent protocol version, until the first incompatible agent API change.
 - A vault key file (`VAULT_KEY_FILE`).
 - Signed agent assets and image attestations.
 - Phasing out stored SSH passwords, to be weighed once password confirmation has been in use.
+
+## After 1.0 · Ideas
+
+Not planned and not promised; collected so they do not slip into the feature freeze.
+
 - An event for "new open port".
 - Further integrations (read-only Proxmox VE guest sync shipped in 0.8.0).
 
 ## Open questions
 
-- None at the moment.
+To be answered during 0.9; each answer moves to [Decisions](#decisions).
+
+- **Stored SSH passwords:** keep them, or phase them out in favour of keys now that password confirmation is in use?
+- **Agent protocol version:** give the agent API an explicit version before 1.0, or keep waiting for the first
+  incompatible change?
+- **`GRAVITYLAN_SSH_STRICT_MODE`:** keep it off by default, or turn it on for new installations in 1.0?
+- **Setup window:** leave it as it is, or protect it with an optional start token?
+- **Signed agent assets:** needed for 1.0, or is the SHA-256 check enough until after 1.0?
