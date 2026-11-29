@@ -74,12 +74,14 @@ built in 0.9 or moved after 1.0 on purpose, and both are written down under [Dec
 
 **Supply chain and secrets** (the deferred items that matter most to people who run the image)
 - **`VAULT_KEY_FILE`:** read the vault key from a file, so Docker and Compose secrets work. Today the key is either
-  `data/ssh_vault.key` next to the database (the default) or the environment variable `GRAVITYLAN_VAULT_KEY`; a
-  backup of the data directory therefore holds the key and the encrypted secrets together.
+  `data/ssh_vault.key` next to the database (the default) or the environment variable `GRAVITYLAN_VAULT_KEY`. With the default key file, a
+  backup of the data directory holds the key and the encrypted secrets together; a key from the environment is not in
+  that backup and has to be kept separately.
 - **Image attestations:** build provenance (and an SBOM) for the images from `release.yml`, attached to the image
   digest, so the re-tagged release image carries the attestation of the tested RC image.
-- **Signed agent assets:** AP-10 checks the installer against a SHA-256 (integrity, not origin). Whether 1.0 needs a
-  signature on top is an [open question](#open-questions).
+- **Signed agent assets: after 1.0** (decided 2026-11-29). AP-10 checks the installer against a SHA-256 (integrity,
+  not origin); the script comes from the GravityLAN server itself, and the image attestations cover where that server
+  comes from. A signature of its own would add key management for little extra protection.
 
 **Interfaces to settle** (check once that they are named and shaped as they should be for years)
 - **REST API** (`/api/…`, no version prefix) and the `gravitylan_api` client: which endpoints count as stable and
@@ -88,19 +90,25 @@ built in 0.9 or moved after 1.0 on purpose, and both are written down under [Dec
   what should not live on (for example the `FORWARDED_ALLOW_IPS` fallback of `GRAVITYLAN_TRUSTED_PROXIES`).
 - **JSON backup format:** a backup carries only the app version today, no format version of its own. Decide before
   1.0 whether it gets one, so a later import can tell formats apart without guessing from the app version.
-- **Agent protocol:** deferred "until the first incompatible agent API change". Whether 1.0 starts with an explicit
-  version anyway is an [open question](#open-questions).
+- **Agent protocol: versioned before 1.0** (decided 2026-11-29). The agent sends an explicit protocol version
+  (starting at 1) next to its `agent_version`, so a 1.x server can recognise an old protocol and refuse it on purpose
+  instead of guessing from a missing field. The agent version rises with it, as for every change in `agent/`.
 - **Database schema:** migrations go on after 1.0; what 1.0 adds is the promise below that every 1.x upgrades from
   any earlier 1.x (and from the frozen 0.8.x and 0.9.x databases).
 
-**Security defaults to decide** (all [open questions](#open-questions), not decided here)
-- Keep or phase out stored SSH passwords, now that password confirmation (AP-12) is in use.
-- Whether `GRAVITYLAN_SSH_STRICT_MODE` stays off by default. Off means an agent deploy or package update learns an
+**Security defaults** (decided 2026-11-29)
+- **Stored SSH passwords stay, keys are recommended.** Profiles keep `key`, `password` (encrypted in the vault) and
+  `ask` (typed for every connection, never stored). The UI and the docs recommend keys and show a hint when a
+  password profile is created: a stored password usually works elsewhere too (sudo, the device's web UI, other
+  hosts), and anyone with `data/` and the default key file can decrypt it.
+- **`GRAVITYLAN_SSH_STRICT_MODE` stays off by default.** Off means an agent deploy or package update learns an
   unknown host key on first contact (TOFU) and refuses a later change; on means it refuses unknown hosts unless
-  their key was pre-seeded or confirmed in the terminal. The browser terminal always asks, independent of the setting.
-- The setup window: on the first start and after a database reset, whoever opens the setup wizard first sets the
-  admin password. Since 0.8.1 the setup can no longer be completed twice at once, but the window itself stays
-  open. Option: an optional start token (environment variable or a one-time code in the log) that the wizard asks for.
+  their key was pre-seeded or confirmed in the terminal. The browser terminal always asks, independent of the
+  setting. Strict mode stays the documented hardening for those who want it.
+- **The setup window gets an optional start token.** On the first start and after a database reset, whoever opens
+  the setup wizard first sets the admin password; since 0.8.1 the setup can no longer be completed twice at once, but
+  the window itself is open. With `GRAVITYLAN_SETUP_TOKEN` set, the wizard (and the pre-setup restore) asks for it;
+  without it everything stays as it is, so this is not a breaking change.
 
 ### Definition of done for 1.0.0
 
@@ -137,26 +145,25 @@ extension. Being finished and reliable is what people want from a homelab tool.
 - Checking scan targets against an allow-list: the size limits stay the only bound.
 - Encrypting the SQLite database.
 
-**Deferred** (weighed in Phase 4, before 1.0)
-- An agent protocol version, until the first incompatible agent API change.
+**Decided for 1.0** (2026-11-29, details in Phase 4)
+- The agent protocol gets an explicit version before 1.0.
+- An optional setup start token (`GRAVITYLAN_SETUP_TOKEN`) protects the first-run window.
+- Stored SSH passwords stay; keys are recommended in the UI and the docs.
+- `GRAVITYLAN_SSH_STRICT_MODE` stays off by default.
+- Signed agent assets come after 1.0.
+
+**Planned for 0.9** (deferred until now)
 - A vault key file (`VAULT_KEY_FILE`).
-- Signed agent assets and image attestations.
-- Phasing out stored SSH passwords, to be weighed once password confirmation has been in use.
+- Image attestations.
 
 ## After 1.0 · Ideas
 
 Not planned and not promised; collected so they do not slip into the feature freeze.
 
 - An event for "new open port".
+- Signed agent assets (see Phase 4; SHA-256 and image attestations until then).
 - Further integrations (read-only Proxmox VE guest sync shipped in 0.8.0).
 
 ## Open questions
 
-To be answered during 0.9; each answer moves to [Decisions](#decisions).
-
-- **Stored SSH passwords:** keep them, or phase them out in favour of keys now that password confirmation is in use?
-- **Agent protocol version:** give the agent API an explicit version before 1.0, or keep waiting for the first
-  incompatible change?
-- **`GRAVITYLAN_SSH_STRICT_MODE`:** keep it off by default, or turn it on for new installations in 1.0?
-- **Setup window:** leave it as it is, or protect it with an optional start token?
-- **Signed agent assets:** needed for 1.0, or is the SHA-256 check enough until after 1.0?
+- None at the moment. The five policy questions for 1.0 were decided on 2026-11-29 (see Phase 4).
