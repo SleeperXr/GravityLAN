@@ -34,7 +34,7 @@ import {
   VIRTUAL_LINK_TYPE,
 } from './orbitModel';
 import { cosmicStarfield, labelRank, labelSize, orbitCenterId, placeLabels, problemBodyIds, radiusOf } from './orbitLayout';
-import { computeFocusSet, findPath, focusSetFromIds, impliedHostBeams, matchBodies, type FocusSet, type TracedPath } from './orbitFocus';
+import { computeFocusSet, findPath, toggleSelection, focusSetFromIds, impliedHostBeams, matchBodies, type FocusSet, type TracedPath } from './orbitFocus';
 import { useOrbitViewport } from './useOrbitViewport';
 import { analyseResilience, failoverState } from './orbitResilience';
 import OrbitBodyNode from './OrbitBodyNode.vue';
@@ -111,7 +111,15 @@ useIntersectionObserver(canvasRef, (entries) => {
 const links = ref<OrbitLink[]>([]);
 const gatewayIds = ref(new Set<number>());
 const localPositions = ref(new Map<number, Point>());
-const selectedLinkId = ref<number | null>(null);
+/** Selected light beams in edit mode; Ctrl/Cmd-click adds or removes one, a plain click selects just that one. */
+const selectedLinkIds = ref<number[]>([]);
+/** The single-selection view: setting it replaces the whole selection, null clears it. */
+const selectedLinkId = computed<number | null>({
+  get: () => selectedLinkIds.value.at(-1) ?? null,
+  set: (id) => {
+    selectedLinkIds.value = id == null ? [] : [id];
+  },
+});
 const selectedDeviceId = ref<number | null>(null);
 const hoveredBodyId = ref<number | null>(null);
 const loaded = ref(false);
@@ -290,7 +298,11 @@ const activeDragOrbit = computed(() => {
   return r >= 16 ? { center, radius: Math.round(r), color: body.color } : null;
 });
 
-const selectedLink = computed(() => links.value.find((l) => l.id === selectedLinkId.value) ?? null);
+const selectedLinks = computed(() => {
+  const ids = new Set(selectedLinkIds.value);
+  return links.value.filter((l) => ids.has(l.id));
+});
+const selectedLink = computed(() => selectedLinks.value[0] ?? null);
 const selectedDevice = computed(() => (selectedDeviceId.value ? (devicesById.value.get(selectedDeviceId.value) ?? null) : null));
 const selectedBody = computed(() => (selectedDeviceId.value ? (bodies.value.get(selectedDeviceId.value) ?? null) : null));
 const assignableParents = computed(() => {
@@ -307,6 +319,7 @@ const swatches = computed(() => {
 const linkEnds = computed(() => {
   const l = selectedLink.value;
   if (!l) return '';
+  if (selectedLinks.value.length > 1) return t('gv.plan.links_multi_hint');
   const a = devicesById.value.get(l.source_id);
   const b = devicesById.value.get(l.target_id);
   return `${a ? deviceLabel(a) : '?'} – ${b ? deviceLabel(b) : '?'}`;
@@ -343,6 +356,8 @@ function onCanvasPointerDown(e: PointerEvent) {
     return;
   }
   if (view.pointerDown(e) === 'pinch') return;
+  // Ctrl/Cmd keeps the selection: that press may be a Ctrl-click adding a beam to it
+  if (e.ctrlKey || e.metaKey) return;
   selectedLinkId.value = null;
   selectedDeviceId.value = null;
   focusedId.value = null;
@@ -624,17 +639,22 @@ async function createBeamBetween(source: number, target: number) {
   }
 }
 
-async function patchLink(patch: Partial<OrbitLink>) {
-  const link = selectedLink.value;
-  if (!link) return;
+/** Applies one change to several links at once; on any failure the map reloads what was saved. */
+async function updateLinks(ids: Set<number>, patch: Partial<OrbitLink>): Promise<boolean> {
   freezeLayout();
-  links.value = links.value.map((l) => (l.id === link.id ? { ...l, ...patch } : l));
-  try {
-    await api.updateTopologyLink(link.id, patch as never);
-  } catch (err) {
-    showToast('error', t('notifications.save_failed'), (err as Error).message);
-    void load();
-  }
+  links.value = links.value.map((l) => (ids.has(l.id) ? { ...l, ...patch } : l));
+  const results = await Promise.allSettled([...ids].map((id) => api.updateTopologyLink(id, patch as never)));
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (!failed) return true;
+  showToast('error', t('notifications.save_failed'), (failed.reason as Error)?.message ?? '');
+  void load();
+  return false;
+}
+
+/** The inspector's change goes to every selected link. */
+async function patchLink(patch: Partial<OrbitLink>) {
+  const ids = new Set(selectedLinks.value.map((l) => l.id));
+  if (ids.size) await updateLinks(ids, patch);
 }
 
 /** Host↔VM/container links that still carry a cable type (e.g. 10GbE): offered for switching to Virtual. */
@@ -646,28 +666,21 @@ async function virtualizeHostLinks() {
   if (!ids.size) return;
   const ok = await confirm({ title: t('gv.plan.virtualize_title'), message: t('gv.plan.virtualize_confirm', { count: ids.size }) });
   if (!ok) return;
-  freezeLayout();
-  links.value = links.value.map((l) => (ids.has(l.id) ? { ...l, link_type: VIRTUAL_LINK_TYPE } : l));
-  const results = await Promise.allSettled([...ids].map((id) => api.updateTopologyLink(id, { link_type: VIRTUAL_LINK_TYPE } as never)));
-  const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
-  if (failed) {
-    showToast('error', t('notifications.save_failed'), (failed.reason as Error)?.message ?? '');
-    void load();
-    return;
-  }
-  showToast('success', t('gv.plan.virtualize_done', { count: ids.size }), '');
+  if (await updateLinks(ids, { link_type: VIRTUAL_LINK_TYPE })) showToast('success', t('gv.plan.virtualize_done', { count: ids.size }), '');
 }
 
+/** Deletes the selected links; several at once only after a confirmation. */
 async function deleteLink() {
-  const link = selectedLink.value;
-  if (!link) return;
+  const ids = new Set(selectedLinks.value.map((l) => l.id));
+  if (!ids.size) return;
+  if (ids.size > 1 && !(await confirm({ title: t('gv.plan.delete_links_title'), message: t('gv.plan.delete_links_confirm', { count: ids.size }) }))) return;
   freezeLayout();
-  links.value = links.value.filter((l) => l.id !== link.id);
+  links.value = links.value.filter((l) => !ids.has(l.id));
   selectedLinkId.value = null;
-  try {
-    await api.deleteTopologyLink(link.id);
-  } catch (err) {
-    showToast('error', t('notifications.delete_failed'), (err as Error).message);
+  const results = await Promise.allSettled([...ids].map((id) => api.deleteTopologyLink(id)));
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed) {
+    showToast('error', t('notifications.delete_failed'), (failed.reason as Error)?.message ?? '');
     void load();
   }
 }
@@ -907,8 +920,8 @@ function focusParent() {
 function onBeamSelect(beamId: number, e: MouseEvent) {
   e.stopPropagation();
   if (!editing.value) return;
-  selectedLinkId.value = beamId;
   selectedDeviceId.value = null;
+  selectedLinkIds.value = e.ctrlKey || e.metaKey ? toggleSelection(selectedLinkIds.value, beamId) : [beamId];
 }
 
 onMounted(() => {
@@ -1037,7 +1050,7 @@ useResizeObserver(svgRef, initialFit);
           :pos="posOf"
           :centre-of="beamCentre"
           :dim="beamDim"
-          :selected-id="selectedLinkId"
+          :selected-ids="selectedLinkIds"
           :animated="vitalityMode !== 'off'"
           :connecting="connectingFromId != null ? { from: posOf(connectingFromId), to: connectingCursor } : null"
           :trace="traceLayer"
@@ -1265,7 +1278,7 @@ useResizeObserver(svgRef, initialFit);
       {{ t('gv.plan.edit_hint') }}
     </p>
 
-    <OrbitLinkInspector v-if="editing && selectedLink" :link="selectedLink" :ends="linkEnds" :swatches="swatches" @patch="patchLink" @remove="deleteLink" @close="selectedLinkId = null" />
+    <OrbitLinkInspector v-if="editing && selectedLinks.length" :links="selectedLinks" :ends="linkEnds" :swatches="swatches" @patch="patchLink" @remove="deleteLink" @close="selectedLinkId = null" />
 
     <OrbitBodyInspector
       v-if="editing && selectedDevice && selectedBody"

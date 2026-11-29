@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Several light beams can be edited at once on the Orbit map: in edit mode, Ctrl+click (⌘+click on a Mac) adds a beam to the selection or takes it out again. The link inspector then sets colour, role (primary or backup) and type for all selected beams together and shows a setting they do not share as mixed; deleting several asks for a confirmation first.
 - Link type **Virtual** for the bridge between a host and its own VMs or containers: there is no cable and no real speed, so the beam is drawn thin and faint, without photons and without a speed pill (its type shows when it is selected). A new link between a guest and its host (`parent_id`), drawn by hand, by dropping the guest on its host or by the arrange assistant, gets this type by default. In edit mode the Orbit map offers to switch existing host↔guest links that still carry a cable type such as 10GbE to Virtual in one step, after a confirmation; the links stay, only their type changes. Its colour can be set like the other types in the settings.
 
 ### Fixed

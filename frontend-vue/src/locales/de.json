@@ -122,7 +122,13 @@
       "virtualize": "Host-Links auf Virtuell ({{count}})",
       "virtualize_title": "Host-Links auf Virtuell umstellen",
       "virtualize_confirm": "{{count}} Verbindungen zwischen einem Host und seinen VMs oder Containern haben eine Kabel-Verbindungsart wie 10GbE. Das ist in Wirklichkeit eine virtuelle Bridge im Host. Auf „Virtuell“ umstellen? Die Links bleiben erhalten, nur die Verbindungsart ändert sich.",
-      "virtualize_done": "{{count}} Host-Links auf Virtuell umgestellt"
+      "virtualize_done": "{{count}} Host-Links auf Virtuell umgestellt",
+      "links_selected": "{{count}} Light-Beams ausgewählt",
+      "links_multi_hint": "Änderungen gelten für alle ausgewählten",
+      "mixed": "Gemischt",
+      "multi_select_hint": "Strg/⌘ + Klick auf einen Light-Beam nimmt ihn zur Auswahl dazu oder wieder heraus.",
+      "delete_links_title": "Light-Beams löschen",
+      "delete_links_confirm": "{{count}} ausgewählte Light-Beams löschen?"
     },
     "lines": {
       "title": "Netz-Orbits",

@@ -7,6 +7,7 @@ import {
   focusSetFromIds,
   impliedHostBeams,
   matchBodies,
+  toggleSelection,
   zoomAround,
 } from './orbitFocus';
 import type { LightBeam, OrbitBody } from './orbitModel';
@@ -179,5 +180,13 @@ describe('impliedHostBeams', () => {
   it('skips a guest whose host is not on the map', () => {
     const lonely = new Map<number, OrbitBody>([[7, guestBody(7, 99)]]);
     expect(impliedHostBeams(lonely, [])).toEqual([]);
+  });
+});
+
+describe('toggleSelection', () => {
+  it('adds a new id at the end and removes one already selected', () => {
+    expect(toggleSelection([3, 5], 7)).toEqual([3, 5, 7]);
+    expect(toggleSelection([3, 5, 7], 5)).toEqual([3, 7]);
+    expect(toggleSelection([], 1)).toEqual([1]);
   });
 });

@@ -52,6 +52,11 @@ export function computeFocusSet(
   return { bodyIds, beamIds };
 }
 
+/** Ctrl/Cmd-click on a selection: adds the id at the end, or removes it when it is already selected. */
+export function toggleSelection(ids: number[], id: number): number[] {
+  return ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+}
+
 /** Set built from a plain list of body ids (e.g. search hits). */
 export function focusSetFromIds(ids: number[], beams: LightBeam[]): FocusSet {
   const bodyIds = new Set(ids);
