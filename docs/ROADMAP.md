@@ -161,9 +161,11 @@ extension. Being finished and reliable is what people want from a homelab tool.
 Not planned and not promised; collected so they do not slip into the feature freeze.
 
 - An event for "new open port".
-- Signed agent assets (see Phase 4; SHA-256 and image attestations until then).
+- Signed agent assets (see Phase 4; until then the SHA-256 check, plus image attestations once they ship in 0.9).
 - Further integrations (read-only Proxmox VE guest sync shipped in 0.8.0).
 
 ## Open questions
 
-- None at the moment. The five policy questions for 1.0 were decided on 2026-11-29 (see Phase 4).
+- The five policy questions for 1.0 were decided on 2026-11-29 (see Phase 4).
+- Still open for 0.9: which REST endpoints count as stable and documented, and whether the JSON backup gets a format
+  version of its own (see [0.9](#09--breaking-changes-and-the-last-hardening)).
