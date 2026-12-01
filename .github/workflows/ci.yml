@@ -17,7 +17,7 @@ jobs:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/'))
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
       with:
         fetch-depth: 0
 
@@ -34,10 +34,10 @@ jobs:
   lint-and-test:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
     
     - name: Set up Python 3.12
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v7
       with:
         python-version: "3.12"
         cache: 'pip'
@@ -84,10 +84,10 @@ jobs:
   frontend-typecheck:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Set up Node.js 22
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
         node-version: "22"
         cache: 'npm'
@@ -105,10 +105,10 @@ jobs:
     # Browser smoke tests: setup wizard and sign-in against the demo backend (no scans, 127.0.0.1 only)
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Set up Python 3.12
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v7
       with:
         python-version: "3.12"
         cache: 'pip'
@@ -117,7 +117,7 @@ jobs:
       run: pip install -r backend/requirements.lock.txt
 
     - name: Set up Node.js 22
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
         node-version: "22"
         cache: 'npm'
@@ -132,7 +132,7 @@ jobs:
 
     - name: Keep the report of a failed run
       if: failure()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: playwright-report
         path: frontend-vue/playwright-report
@@ -143,7 +143,7 @@ jobs:
     needs: lint-and-test
     timeout-minutes: 15
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v7
 
     - name: Build the Docker image
       run: docker build . --file Dockerfile --tag gravitylan:ci
@@ -154,7 +154,7 @@ jobs:
 
     - name: Keep sanitized smoke-test diagnostics on failure
       if: failure()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         name: container-smoke-diagnostics
         path: /tmp/container-smoke-diagnostics
