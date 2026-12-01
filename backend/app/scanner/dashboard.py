@@ -21,7 +21,7 @@ from app.scanner.presence import (
     update_interface_presence,
 )
 from app.services.cache_service import discovery_cache, dashboard_cache, topology_cache
-from app.services.mac_observations import collect_usable_macs_by_ip, macs_differ
+from app.services.mac_observations import collect_usable_macs_by_ip, macs_differ, open_conflict_device_ids
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +122,16 @@ async def _update_device_health(
         svc.last_checked = datetime.now(timezone.utc)
 
 
+def _mark_unreachable_services_down(dev, open_ports: list) -> None:
+    """Presence frozen by a MAC conflict: a service that does not answer is down, one that answers
+    changes nothing (it may be the other box's port), as in the health probe."""
+    now = datetime.now(timezone.utc)
+    for svc in dev.services:
+        if svc.port not in open_ports:
+            svc.is_up = False
+            svc.last_checked = now
+
+
 def _is_set(cancel_event: asyncio.Event | None) -> bool:
     return bool(cancel_event and cancel_event.is_set())
 
@@ -136,7 +146,15 @@ async def _check_health_batch(
     A port scan cut short by Stop finds nothing, so its results are not applied: they would
     count every device of the batch as a miss.
     """
-    checkable = [dev for dev in batch if not _has_mac_conflict_in_scan(dev, alive_map, macs_by_ip)]
+    # Presence stays frozen while a MAC conflict is open, also when this scan saw no foreign MAC
+    # (the other box went quiet, or a routed subnet shows no MAC at all). Only a clean sighting of
+    # the documented MAC, applied by the sync before this phase, closes the conflict.
+    open_conflicts = await open_conflict_device_ids(db, [dev.id for dev in batch])
+    frozen_ids = {
+        dev.id for dev in batch
+        if dev.id in open_conflicts or _has_mac_conflict_in_scan(dev, alive_map, macs_by_ip)
+    }
+    checkable = [dev for dev in batch if dev.id not in frozen_ids or dev.services]
     if not checkable:
         return not _is_set(cancel_event)
 
@@ -154,7 +172,10 @@ async def _check_health_batch(
     if _is_set(cancel_event):
         return False
     for dev, open_ports in zip(checkable, batch_results):
-        await _update_device_health(dev, alive_map, open_ports, db, offline_threshold, macs_by_ip=macs_by_ip)
+        if dev.id in frozen_ids:
+            _mark_unreachable_services_down(dev, open_ports)
+        else:
+            await _update_device_health(dev, alive_map, open_ports, db, offline_threshold, macs_by_ip=macs_by_ip)
     return True
 
 

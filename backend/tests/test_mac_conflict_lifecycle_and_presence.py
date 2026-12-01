@@ -422,6 +422,49 @@ async def test_docker_sync_stays_neutral_on_open_mac_conflict_and_works_normally
     assert clean.is_online is True and clean.missed_scans == 0 and clean.last_seen != old_seen
 
 
+@pytest.mark.asyncio
+async def test_dashboard_and_planner_keep_presence_frozen_on_open_conflict_without_foreign_mac(db, relay, monkeypatch):
+    """The stored conflict freezes presence, not only a foreign MAC seen in the same scan: the other
+    box went quiet (or a routed subnet shows no MAC), so neither a miss nor an answering port may flip
+    the device. Unreachable services still go down; devices without a conflict behave as before."""
+    old_seen = datetime(2026, 11, 1, 10, 0, tzinfo=UTC).replace(tzinfo=None)
+    quiet = Device(ip="192.168.110.40", mac=MAC_A, display_name="Quiet", is_online=True, missed_scans=0, last_seen=old_seen)
+    asleep = Device(ip="192.168.110.41", mac=MAC_C, display_name="Asleep", is_online=False, missed_scans=4, last_seen=old_seen)
+    clean = Device(ip="192.168.110.42", mac=MAC_D, display_name="Clean", is_online=True, missed_scans=0, last_seen=old_seen)
+    db.add_all([quiet, asleep, clean])
+    await db.flush()
+    web = Service(device_id=quiet.id, name="Web", protocol="http", port=80, is_up=True)
+    ssh = Service(device_id=asleep.id, name="SSH", protocol="tcp", port=22, is_up=False)
+    db.add_all([web, ssh])
+    await db.commit()
+    await relay(("192.168.110.40", MAC_B), ("192.168.110.41", MAC_B))
+    assert {d for d, _, state in await _obs(db) if state == "open"} == {quiet.id, asleep.id}
+
+    # Dashboard: nothing answers at .40/.42, the port of .41 answers, and no MAC is seen anywhere
+    async def ports(ip, ports=None, timeout=None, cancel_event=None):
+        return [22] if ip == "192.168.110.41" else []
+
+    monkeypatch.setattr(dash_mod, "scan_ports", ports)
+    monkeypatch.setattr(dash_mod, "_is_docker_host", lambda ip: False)
+    await dash_mod._check_health_batch([quiet, asleep, clean], {}, db, offline_threshold=1, macs_by_ip={})
+    await db.commit()
+    for row in (quiet, asleep, clean, web, ssh):
+        await db.refresh(row)
+    assert (quiet.is_online, quiet.missed_scans, quiet.last_seen) == (True, 0, old_seen)
+    assert (asleep.is_online, asleep.missed_scans, asleep.last_seen) == (False, 4, old_seen)
+    assert (web.is_up, ssh.is_up) == (False, False)
+    assert clean.is_online is False  # a miss at threshold 1 still takes a device without conflict offline
+
+    # Planner: .40 is absent and its TCP fallback fails, still no miss is counted
+    monkeypatch.setattr(planner_mod, "tcp_fallback_alive", AsyncMock(return_value=set()))
+    web.is_up = True
+    await db.commit()
+    await planner_mod._cleanup_devices(db, ["192.168.110.0/24"], set(), offline_threshold=1, alive_macs_by_ip={})
+    await db.commit()
+    await db.refresh(quiet)
+    assert (quiet.is_online, quiet.missed_scans) == (True, 0)
+
+
 # --- Visibility of a real IP conflict ------------------------------------------------------------
 
 @pytest.mark.asyncio
