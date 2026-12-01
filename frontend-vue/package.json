@@ -53,5 +53,10 @@
     "vitest": "^4.1.12",
     "vue-eslint-parser": "^10.4.1",
     "vue-tsc": "^2.2.8"
+  },
+  "overrides": {
+    "js-beautify": {
+      "glob": "^14.0.7"
+    }
   }
 }
