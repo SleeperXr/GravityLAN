@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+- The frontend's test tooling resolves glob 14.0.7 instead of 13.0.6 (GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, vulnerable 9.0.0 to 14.0.5). glob comes in only through `@vue/test-utils` → `js-beautify`, whose newest release still asks for `^13.0.6`, so an npm `overrides` entry in `frontend-vue/package.json` pins it for js-beautify alone; drop it once js-beautify allows a patched glob. It is a development dependency and never part of the image.
+
 ## [0.8.1] - 2026-11-29
 
 ### Added
