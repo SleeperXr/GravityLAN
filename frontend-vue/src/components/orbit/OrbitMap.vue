@@ -13,6 +13,7 @@ import {
   autoOrbitLayout,
   computeLightBeams,
   computeOrbitRings,
+  DROP_TARGET_RADIUS,
   findDropTargetBody,
   freeOrbitSlot,
   getDescendantIds,
@@ -33,7 +34,7 @@ import {
   type Point,
   VIRTUAL_LINK_TYPE,
 } from './orbitModel';
-import { cosmicStarfield, labelRank, labelSize, orbitCenterId, placeLabels, problemBodyIds, radiusOf } from './orbitLayout';
+import { BODY_RADIUS, cosmicStarfield, labelRank, labelSize, orbitCenterId, placeLabels, problemBodyIds, radiusOf } from './orbitLayout';
 import { computeFocusSet, findPath, toggleSelection, focusSetFromIds, impliedHostBeams, matchBodies, type FocusSet, type TracedPath } from './orbitFocus';
 import { useOrbitViewport } from './useOrbitViewport';
 import { analyseResilience, failoverState } from './orbitResilience';
@@ -45,7 +46,8 @@ import OrbitLinkInspector from './OrbitLinkInspector.vue';
 import OrbitBodyInspector from './OrbitBodyInspector.vue';
 import OrbitResiliencePanel from './OrbitResiliencePanel.vue';
 import OrbitArrangeAssistant from './OrbitArrangeAssistant.vue';
-import type { ArrangePlan } from './orbitArrange';
+import OrbitAssignTray from './OrbitAssignTray.vue';
+import { unassignedBodies, type ArrangePlan } from './orbitArrange';
 import { deviceLabel } from '@/lib/networks';
 import { t } from '@/i18n';
 
@@ -152,6 +154,11 @@ const dragMoved = ref(false);
 const dropTarget = ref<OrbitBody | null>(null);
 const connectingFromId = ref<number | null>(null);
 const connectingCursor = ref<Point>({ x: 0, y: 0 });
+// Dragging a device out of the "not assigned" tray onto a hub
+const trayOpen = useStorage('gravityui.orbit.trayOpen', true);
+const trayDragId = ref<number | null>(null);
+/** Screen position of the finger or mouse while dragging from the tray, for the name tag that follows it */
+const trayCursor = ref<{ x: number; y: number }>({ x: 0, y: 0 });
 
 // View mode: focus, search, path tracing
 const focusedId = ref<number | null>(null);
@@ -445,6 +452,10 @@ function onWindowPointerMove(e: PointerEvent) {
     connectingCursor.value = view.screenToWorld(e.clientX, e.clientY);
     return;
   }
+  if (trayDragId.value != null) {
+    moveTrayDrag(trayDragId.value, e);
+    return;
+  }
   if (draggingBodyId.value == null) return;
   const id = draggingBodyId.value;
   const world = view.screenToWorld(e.clientX, e.clientY);
@@ -514,7 +525,52 @@ async function onWindowPointerUp(e: PointerEvent) {
     await finishBeamConnect(fromId, e);
     return;
   }
+  if (trayDragId.value != null) {
+    await finishTrayDrag(e.type === 'pointerup');
+    return;
+  }
   if (draggingBodyId.value != null) await finishBodyDrag(draggingBodyId.value);
+}
+
+// ── Assigning from the tray ─────────────────────────────────────────────────
+/** Devices the map only guessed a place for: the tray lists them until they are dropped on a hub. */
+const unassigned = computed(() => unassignedBodies(bodies.value));
+const trayDragBody = computed(() => (trayDragId.value != null ? bodies.value.get(trayDragId.value) ?? null : null));
+/** Where the dragged device will land on the hovered hub: shown before the drop as a preview */
+const trayPreview = computed(() => {
+  const target = trayDragId.value != null ? dropTarget.value : null;
+  return target ? { from: posOf(target.id), to: freeMoonSlot(target) } : null;
+});
+
+function startTrayDrag(id: number, e: PointerEvent) {
+  trayDragId.value = id;
+  trayCursor.value = { x: e.clientX, y: e.clientY };
+  dropTarget.value = null;
+  selectedDeviceId.value = null;
+  selectedLinkId.value = null;
+}
+
+/** A hub under the pointer (a bit more forgiving than a drag on the map: the tag hides part of it) is the target. */
+function moveTrayDrag(id: number, e: PointerEvent) {
+  trayCursor.value = { x: e.clientX, y: e.clientY };
+  const world = view.screenToWorld(e.clientX, e.clientY);
+  dropTarget.value = findDropTargetBody(id, world, bodies.value, positions.value, DROP_TARGET_RADIUS * 1.4);
+}
+
+/** Dropped on a hub: hang the device on it there. Anywhere else, or cancelled, nothing changes. */
+async function finishTrayDrag(drop: boolean) {
+  const id = trayDragId.value;
+  const target = dropTarget.value;
+  trayDragId.value = null;
+  dropTarget.value = null;
+  if (drop && id != null && target) await assignOrbitToTarget(id, target);
+}
+
+/** A click on a tray row selects the device on the map: its inspector offers the hubs as a list. */
+function selectFromTray(id: number) {
+  selectedLinkId.value = null;
+  selectedDeviceId.value = id;
+  flyToBodies([id]);
 }
 
 /** Take a device off the orbit map (or put it back); the toast can undo hiding it. */
@@ -743,6 +799,7 @@ async function layOut() {
 function toggleEditing() {
   editing.value = !editing.value;
   focusedId.value = null;
+  trayDragId.value = null;
   traceFromId.value = null;
   traceToId.value = null;
   selectedLinkId.value = null;
@@ -834,7 +891,8 @@ function submitSearch() {
 
 function onWindowKeyDown(e: KeyboardEvent) {
   if (e.key !== 'Escape') return;
-  if (traceFromId.value != null) cancelTrace();
+  if (trayDragId.value != null) void finishTrayDrag(false);
+  else if (traceFromId.value != null) cancelTrace();
   else if (searchQuery.value) searchQuery.value = '';
   else if (focusedId.value != null) {
     focusedId.value = null;
@@ -1043,6 +1101,20 @@ useResizeObserver(svgRef, initialFit);
             />
             <circle :cx="posOf(dropTarget.id).x" :cy="posOf(dropTarget.id).y" :r="radiusOf(dropTarget) + 14" fill="var(--gl-accent)" fill-opacity="0.16" />
           </g>
+          <!-- Tray drag: where the device will hang once it is let go -->
+          <g v-if="trayPreview" data-test="orbit-tray-preview">
+            <line
+              :x1="trayPreview.from.x"
+              :y1="trayPreview.from.y"
+              :x2="trayPreview.to.x"
+              :y2="trayPreview.to.y"
+              stroke="var(--gl-accent)"
+              stroke-width="2"
+              stroke-dasharray="5 5"
+              stroke-opacity="0.8"
+            />
+            <circle :cx="trayPreview.to.x" :cy="trayPreview.to.y" :r="BODY_RADIUS.moon + 2" fill="var(--gl-accent)" fill-opacity="0.25" stroke="var(--gl-accent)" stroke-width="2" />
+          </g>
         </g>
 
         <OrbitBeamLayer
@@ -1079,6 +1151,28 @@ useResizeObserver(svgRef, initialFit);
         </g>
       </g>
     </svg>
+
+    <OrbitAssignTray
+      v-if="editing"
+      v-model:open="trayOpen"
+      :bodies="unassigned"
+      :name-of="(id) => (id != null && bodies.get(id) ? deviceLabel(bodies.get(id)!.device) : '')"
+      :dragging-id="trayDragId"
+      @drag-start="startTrayDrag"
+      @select="selectFromTray"
+      @open-list="arrangeOpen = true"
+    />
+    <!-- The name tag that follows the pointer while a device is dragged out of the tray -->
+    <div
+      v-if="trayDragBody"
+      class="pointer-events-none fixed z-30 flex translate-x-4 -translate-y-[calc(100%+20px)] items-center gap-1.5 rounded-full border border-line-strong bg-popover px-3 py-1 text-xs font-semibold whitespace-nowrap text-fg shadow-pop"
+      :style="{ left: `${trayCursor.x}px`, top: `${trayCursor.y}px` }"
+      data-test="orbit-tray-ghost"
+    >
+      <span class="size-2.5 rounded-full" :style="{ background: trayDragBody.color }" aria-hidden="true" />
+      {{ deviceLabel(trayDragBody.device) }}
+      <span v-if="!dropTarget" class="font-normal text-fg-subtle">· {{ t('gv.tray.drop_hint') }}</span>
+    </div>
 
     <div
       v-if="dropTarget"

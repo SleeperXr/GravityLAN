@@ -969,6 +969,15 @@
       "error_unknown_keys": "Unbekannte Farbnamen: {{keys}}. Die Vorlage zeigt alle erlaubten.",
       "error_bad_value": "„{{key}}“ ist keine Hex-Farbe (#rgb, #rrggbb oder #rrggbbaa).",
       "error_too_large": "Die Datei ist größer als {{max}} KB."
+    },
+    "tray": {
+      "title": "Nicht zugeordnet",
+      "hint": "Am Griff auf einen Switch, AP, Host oder den Router ziehen. Ein Klick wählt das Gerät aus.",
+      "empty": "Alle Geräte hängen an etwas.",
+      "drag": "{{name}} auf ein Gerät ziehen",
+      "guessed": "geraten: {{name}}",
+      "open_list": "Mehrere auf einmal per Liste zuordnen",
+      "drop_hint": "Auf einem Gerät loslassen, Esc bricht ab"
     }
   }
 }

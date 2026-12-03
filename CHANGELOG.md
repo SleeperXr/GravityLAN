@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Orbit map edit mode: a **Not assigned** panel lists the devices the map only guessed a place for (no link to the router, switch, AP or host they sit next to). Drag one by its handle onto a hub: while it hovers, the map shows where it will land, and dropping it links it there, like dropping a body on the map. A click on a row selects the device so its inspector offers the hubs as a list; the list dialog of "Arrange automatically" stays one click away for many devices at once. The panel can be collapsed and remembers that.
+
 ### Security
 - The frontend's test tooling resolves glob 14.0.7 instead of 13.0.6 (GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, vulnerable 9.0.0 to 14.0.5). glob comes in only through `@vue/test-utils` → `js-beautify`, whose newest release still asks for `^13.0.6`, so an npm `overrides` entry in `frontend-vue/package.json` pins it for js-beautify alone; drop it once js-beautify allows a patched glob. It is a development dependency and never part of the image.
 

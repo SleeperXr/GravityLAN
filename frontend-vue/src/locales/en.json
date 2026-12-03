@@ -969,6 +969,15 @@
       "error_unknown_keys": "Unknown colour names: {{keys}}. The template lists every allowed one.",
       "error_bad_value": "“{{key}}” is not a hex colour (#rgb, #rrggbb or #rrggbbaa).",
       "error_too_large": "The file is larger than {{max}} KB."
+    },
+    "tray": {
+      "title": "Not assigned",
+      "hint": "Drag by the handle onto a switch, AP, host or the router. A click selects the device.",
+      "empty": "Every device hangs on something.",
+      "drag": "Drag {{name}} onto a device",
+      "guessed": "guessed: {{name}}",
+      "open_list": "Assign several at once from a list",
+      "drop_hint": "Release over a device, Esc cancels"
     }
   }
 }
