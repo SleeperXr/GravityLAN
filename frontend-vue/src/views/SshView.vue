@@ -20,6 +20,8 @@ import { deviceLabel } from '@/lib/networks';
 import { useSshSessions } from '@/stores/sshSessions';
 import { confirmAction } from '@/composables/useConfirm';
 import { useToast } from '@/composables/useToast';
+import { usePageTour } from '@/composables/usePageTour';
+import TourButton from '@/components/tours/TourButton.vue';
 import { t } from '@/i18n';
 
 /**
@@ -80,6 +82,7 @@ onDeactivated(() => (visible.value = false));
 
 // ── Sessions ─────────────────────────────────────────────────────────────────
 const section = ref<Section>('terminal');
+usePageTour('ssh', () => loaded.value && section.value === 'terminal');
 const sessions = ref<Session[]>([]);
 const activeId = ref<number | null>(null);
 const pickerOpen = ref(true);
@@ -245,25 +248,30 @@ const statusDot: Record<TerminalStatus, string> = {
         <h1 class="sr-only text-xl font-semibold text-fg md:not-sr-only">{{ t('ssh.title') }}</h1>
         <p class="max-w-prose text-sm text-fg-muted">{{ t('ssh.subtitle') }}</p>
       </div>
-      <div class="flex rounded-md border border-line bg-sunken p-0.5" role="group" :aria-label="t('ssh.title')">
-        <button
-          v-for="s in sections"
-          :key="s.id"
-          type="button"
-          class="inline-flex h-8 items-center gap-1.5 rounded-[7px] px-3 text-xs font-semibold transition-colors"
-          :class="section === s.id ? 'bg-control text-fg shadow-sm' : 'text-fg-subtle hover:text-fg'"
-          :aria-pressed="section === s.id"
-          @click="pickSection(s.id)"
-        >
-          <component :is="s.icon" class="size-3.5" aria-hidden="true" />{{ s.label }}
-          <span v-if="s.count" class="rounded-sm bg-raised px-1 font-mono text-micro text-fg-subtle">{{ s.count }}</span>
-        </button>
+      <div class="flex items-center gap-2">
+        <TourButton tour="ssh" />
+        <div data-tour="ssh-sections" class="flex rounded-md border border-line bg-sunken p-0.5" role="group" :aria-label="t('ssh.title')">
+          <button
+            v-for="s in sections"
+            :key="s.id"
+            :data-tour="s.id === 'keys' ? 'ssh-keys' : undefined"
+            type="button"
+            class="inline-flex h-8 items-center gap-1.5 rounded-[7px] px-3 text-xs font-semibold transition-colors"
+            :class="section === s.id ? 'bg-control text-fg shadow-sm' : 'text-fg-subtle hover:text-fg'"
+            :aria-pressed="section === s.id"
+            @click="pickSection(s.id)"
+          >
+            <component :is="s.icon" class="size-3.5" aria-hidden="true" />{{ s.label }}
+            <span v-if="s.count" class="rounded-sm bg-raised px-1 font-mono text-micro text-fg-subtle">{{ s.count }}</span>
+          </button>
+        </div>
       </div>
     </header>
 
     <!-- The terminal workspace stays mounted so open sessions survive switching sections -->
     <div v-show="section === 'terminal'" class="flex min-h-0 flex-1">
       <aside
+        data-tour="ssh-targets"
         class="w-full shrink-0 flex-col border-r border-line bg-chrome md:flex md:w-80"
         :class="pickerOpen || sessions.length === 0 ? 'flex' : 'hidden'"
         :aria-label="t('ssh.targets.label')"

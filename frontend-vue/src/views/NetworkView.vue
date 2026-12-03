@@ -9,6 +9,7 @@ import { useNetworkStore } from '@/stores/network';
 import { useDiscoveryStore } from '@/stores/discovery';
 import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
+import { usePageTour } from '@/composables/usePageTour';
 import PageHeader from '@/components/ui/PageHeader.vue';
 import Button from '@/components/ui/Button.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
@@ -33,6 +34,7 @@ const isMobile = useMediaQuery('(max-width: 767px)');
 
 const zoom = useStorage('gravityui.network.zoom', 1);
 const prefix = ref('');
+usePageTour('network', () => store.loaded);
 const areas = ref<AreasByPrefix>({});
 const busy = ref<Record<string, boolean>>({});
 const addOpen = ref(false);
@@ -242,12 +244,12 @@ function openEditor(device: Device) {
 
 <template>
   <div class="mx-auto max-w-[1800px] space-y-5 px-4 py-5 md:px-8 md:py-7">
-    <PageHeader :title="t('sidebar.network_planner')" :description="currentSubnet ? `${currentSubnet.name} · ${currentSubnet.cidr}` : prefix ? `${prefix}.0/24` : undefined">
+    <PageHeader tour="network" :title="t('sidebar.network_planner')" :description="currentSubnet ? `${currentSubnet.name} · ${currentSubnet.cidr}` : prefix ? `${prefix}.0/24` : undefined">
       <label v-if="!isMobile" class="flex h-9 items-center gap-2 rounded-md border border-line bg-surface px-3 text-xs text-fg-muted">
         {{ t('network.zoom') }}
         <input v-model.number="zoom" type="range" min="0.5" max="2" step="0.1" class="w-24 accent-[var(--gl-accent)]" :aria-label="t('network.zoom')" />
       </label>
-      <Button :disabled="!prefix" @click="areasOpen = true"><LayoutGrid aria-hidden="true" /><span class="hidden sm:inline">{{ t('network.manage_areas') }}</span></Button>
+      <Button data-tour="network-areas" :disabled="!prefix" @click="areasOpen = true"><LayoutGrid aria-hidden="true" /><span class="hidden sm:inline">{{ t('network.manage_areas') }}</span></Button>
       <Button :disabled="store.subnets.length === 0" @click="settingsOpen = true"><Settings2 aria-hidden="true" /><span class="hidden sm:inline">{{ t('network.subnet_settings') }}</span></Button>
       <Button variant="primary" :disabled="!prefix" :loading="discovery.isDiscovering" @click="discovery.runDiscovery(prefix)">
         <Radar v-if="!discovery.isDiscovering" aria-hidden="true" />{{ t('dashboard.scan') }}
@@ -255,7 +257,7 @@ function openEditor(device: Device) {
     </PageHeader>
 
     <!-- Subnet switcher -->
-    <div class="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none] md:mx-0 md:flex-wrap md:px-0" role="tablist" :aria-label="t('network.subnets')">
+    <div data-tour="network-subnets" class="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none] md:mx-0 md:flex-wrap md:px-0" role="tablist" :aria-label="t('network.subnets')">
       <div
         v-for="sub in store.subnets"
         :key="sub.id"
@@ -303,7 +305,7 @@ function openEditor(device: Device) {
 
     <template v-else>
       <!-- Address usage of this /24 -->
-      <section class="gl-card p-4" :aria-label="t('gv.network.usage')">
+      <section data-tour="network-usage" class="gl-card p-4" :aria-label="t('gv.network.usage')">
         <div class="flex flex-wrap items-baseline gap-x-6 gap-y-2">
           <p class="flex items-baseline gap-2">
             <span class="font-mono text-2xl font-semibold text-fg tabular">{{ onlineCount }}</span>
@@ -330,6 +332,7 @@ function openEditor(device: Device) {
       </section>
 
       <div
+        data-tour="network-tiles"
         class="grid"
         :class="isMobile && 'grid-cols-[repeat(auto-fill,minmax(3.25rem,1fr))] gap-2 text-sm'"
         :style="!isMobile ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gap: `${Math.floor(10 * (zoom || 1))}px`, fontSize: `${(zoom || 1) * 0.95}rem` } : undefined"

@@ -32,6 +32,8 @@ WRITABLE_KEYS = frozenset({
     "scanner.health_probe_interval", "dns.server", "dns.server_secondary", "history_retention_days",
     "server_url_override", "server.url", "system.log_level", "ui.start_page",
     "ui.health_resilience",
+    # First-visit page tours: which ones were seen, and whether they start on their own
+    "ui.tours",
     # Network view groups, topology flow controls, GravityUI appearance
     "network_groups", "ui.line_colors", "ui.orbit_layout", "ui.orbit_roles", "ui.orbit_visibility", "ui.link_type_colors",
     # How long a password confirmation (step-up) lasts, 1-60 minutes
@@ -177,6 +179,32 @@ def _validate_orbit_visibility(value: str) -> None:
         )
 
 
+_TOUR_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+
+
+def _validate_tours(value: str) -> None:
+    """Page tour state: {"off": bool, "seen": {"<tour id>": <version>}} with small whole versions."""
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        parsed = None
+    valid = isinstance(parsed, dict) and set(parsed) <= {"off", "seen"}
+    if valid and "off" in parsed:
+        valid = isinstance(parsed["off"], bool)
+    if valid and "seen" in parsed:
+        seen = parsed["seen"]
+        valid = isinstance(seen, dict) and len(seen) <= 64 and all(
+            isinstance(key, str) and _TOUR_ID_RE.match(key)
+            and isinstance(version, int) and not isinstance(version, bool) and 0 <= version <= 999
+            for key, version in seen.items()
+        )
+    if not valid:
+        raise HTTPException(
+            status_code=400,
+            detail='Invalid tour state: expected {"off": true|false, "seen": {"<tour id>": <version>}}.'
+        )
+
+
 def _validate_stepup_minutes(value: str) -> None:
     """A whole number of minutes from 1 to 60."""
     from app.services.stepup import MAX_MINUTES, MIN_MINUTES
@@ -197,6 +225,7 @@ _VALIDATORS = {
     "ui.start_page": _validate_start_page,
     "ui.health_resilience": _validate_health_resilience,
     "ui.orbit_visibility": _validate_orbit_visibility,
+    "ui.tours": _validate_tours,
     "security.stepup_minutes": _validate_stepup_minutes,
 }
 
