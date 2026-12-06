@@ -4,7 +4,10 @@ import './tour.css';
 import { t } from '@/i18n';
 import { TOURS, type TourId, type TourStep } from './tours';
 
-let active: { id: TourId; driver: Driver } | null = null;
+let active: { id: TourId; driver: Driver; watcher: MutationObserver } | null = null;
+
+/** An open dialog of the app (the tour's own bubble is a role=dialog too) */
+const DIALOG = ':is([role="dialog"], [role="alertdialog"]):not(.driver-popover)';
 
 /** The first element for a step that is on the page and visible right now. */
 export function findTarget(step: TourStep, root: ParentNode = document): HTMLElement | null {
@@ -33,6 +36,7 @@ export const isTourRunning = () => active !== null;
 export function stopTour() {
   const current = active;
   active = null;
+  current?.watcher.disconnect();
   current?.driver.destroy();
 }
 
@@ -77,6 +81,10 @@ export function runTour(id: TourId, options: RunOptions = {}): boolean {
     popoverOffset: 12,
     popoverClass: 'gl-tour',
     overlayClickBehavior: 'none',
+    // The page stays usable under the spotlight: a click anywhere still works, and so do popups
+    // the tour does not know about (a password manager's save prompt, the browser's own menus).
+    // Without this driver.js blocks every click outside the bubble until the tour ends.
+    allowPageInteraction: true,
     showProgress: steps.length > 1,
     progressText: t('gv.tours.progress', { current: '{{current}}', total: '{{total}}' }),
     nextBtnText: t('gv.tours.next'),
@@ -105,11 +113,22 @@ export function runTour(id: TourId, options: RunOptions = {}): boolean {
     },
     onDestroyed: () => {
       if (active?.driver !== instance) return;
+      active.watcher.disconnect();
       active = null;
       options.onEnd?.();
     },
   });
-  active = { id, driver: instance };
+  // A dialog or sheet opened meanwhile (a device, the scan dialog) takes over: the tour steps
+  // aside without counting as seen, so it comes back on the next visit
+  const watcher = new MutationObserver(() => {
+    if (active?.driver !== instance || !document.querySelector(DIALOG)) return;
+    // The click an action step asked for (Scan, a device row, a tile) often opens one: that is
+    // the tour done, not interrupted
+    if (instance.getActiveStep()?.advanceOn) instance.destroy();
+    else stopTour();
+  });
+  watcher.observe(document.body, { childList: true, subtree: true });
+  active = { id, driver: instance, watcher };
   instance.drive();
   return true;
 }
