@@ -526,7 +526,7 @@ async function onWindowPointerUp(e: PointerEvent) {
     return;
   }
   if (trayDragId.value != null) {
-    await finishTrayDrag(e.type === 'pointerup');
+    await finishTrayDrag(e.type === 'pointerup' && overMap(e));
     return;
   }
   if (draggingBodyId.value != null) await finishBodyDrag(draggingBodyId.value);
@@ -553,9 +553,22 @@ function startTrayDrag(id: number, e: PointerEvent) {
 /** A hub under the pointer (a bit more forgiving than a drag on the map: the tag hides part of it) is the target. */
 function moveTrayDrag(id: number, e: PointerEvent) {
   trayCursor.value = { x: e.clientX, y: e.clientY };
+  if (!overMap(e)) {
+    dropTarget.value = null;
+    return;
+  }
   const world = view.screenToWorld(e.clientX, e.clientY);
-  dropTarget.value = findDropTargetBody(id, world, bodies.value, positions.value, DROP_TARGET_RADIUS * 1.4);
+  dropTarget.value = findDropTargetBody(id, world, hubBodies.value, positions.value, DROP_TARGET_RADIUS * 1.4);
 }
+
+/** The pointer is over the map itself, not over the tray or another panel lying on top of it. */
+function overMap(e: PointerEvent): boolean {
+  const el = document.elementFromPoint(e.clientX, e.clientY);
+  return Boolean(el && svgRef.value?.contains(el));
+}
+
+/** What a device from the tray can hang on: the router and the switches, APs and hosts, never a client. */
+const hubBodies = computed(() => new Map([...bodies.value].filter(([, b]) => b.kind !== 'moon')));
 
 /** Dropped on a hub: hang the device on it there. Anywhere else, or cancelled, nothing changes. */
 async function finishTrayDrag(drop: boolean) {

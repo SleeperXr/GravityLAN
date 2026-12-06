@@ -55,7 +55,8 @@ function onHandleDown(body: OrbitBody, e: PointerEvent) {
       </div>
       <template v-else>
         <p class="px-3 pb-2 text-xs text-fg-subtle">{{ t('gv.tray.hint') }}</p>
-        <div v-if="bodies.length > 6" class="px-3 pb-2">
+        <!-- An active filter keeps its field, even once assigning shrank the list -->
+        <div v-if="bodies.length > 6 || search" class="px-3 pb-2">
           <input
             v-model="search"
             type="search"
