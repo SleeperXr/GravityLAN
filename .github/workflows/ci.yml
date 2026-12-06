@@ -2,9 +2,9 @@ name: GravityLAN CI
 
 on:
   push:
-    branches: [ main, master, dev ]
+    branches: [ main, master ]
   pull_request:
-    branches: [ main, master, dev ]
+    branches: [ main, master ]
   # release.yml runs the whole CI before it publishes an image
   workflow_call:
 
