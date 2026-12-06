@@ -1002,7 +1002,7 @@
         "devices_title": "Deine Geräte",
         "devices_text": "Geräte sind nach Gruppen sortiert. Ein Klick öffnet Details, Dienste und Verlauf. Mit / springst du in die Suche.",
         "scan_title": "Neue Geräte finden",
-        "scan_text": "Ein Scan durchsucht deine Netze und nimmt neue Geräte auf. Danach läuft er regelmäßig von selbst.",
+        "scan_text": "Ein Scan durchsucht deine Netze und nimmt neue Geräte auf. Soll er regelmäßig von selbst laufen, stellst du unter Einstellungen → Netzwerk-Scan ein Intervall ein.",
         "scan_do": "Klick auf „Scan“, um es auszuprobieren."
       },
       "health": {

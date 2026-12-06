@@ -38,7 +38,7 @@ jobs:
       id: tags
       run: |
         ref="${GITHUB_REF}"
-        if [[ "$ref" == refs/heads/* ]]; then
+        if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] || [[ "$ref" == refs/heads/* ]]; then
           if [ "$ref" != "refs/heads/main" ]; then
             echo "::error:::dev is only built from main, not from $ref"
             exit 1

@@ -16,7 +16,8 @@ export function usePageTour(id: TourId, ready: () => boolean) {
   let stop: WatchStopHandle | undefined;
 
   function tryStart() {
-    if (!tours.isTourDue(id) || isTourRunning()) return;
+    // Checked again after the pause: the page may have changed meanwhile (another tab, a refresh)
+    if (!tours.isTourDue(id) || isTourRunning() || !ready()) return;
     // An open dialog or sheet comes first; the tour waits for the next visit
     if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
     runTour(id, {
@@ -58,8 +59,16 @@ export function usePageTour(id: TourId, ready: () => boolean) {
   onBeforeUnmount(disarm);
 }
 
-/** Start a page's tour on request (the "?" button), whether it was seen or not. */
+/**
+ * Start a page's tour on request (the "?" button), whether it was seen or not. A replay that
+ * missed steps (another tab of the page was open) does not count as seen, so the full tour still
+ * starts on its own later.
+ */
 export function startPageTour(id: TourId) {
   const tours = useTours();
-  runTour(id, { onEnd: () => void tours.markSeen(id) });
+  runTour(id, {
+    onEnd: (complete) => {
+      if (complete) void tours.markSeen(id);
+    },
+  });
 }

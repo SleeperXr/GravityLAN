@@ -38,7 +38,8 @@ const { showToast } = useToast();
 const store = useNetworkStore();
 const data = ref<Overview | null>(null);
 const loading = ref(true);
-usePageTour('agents', () => !loading.value);
+// Only on a real answer: over the error state the tour would show the wrong steps and count as seen
+usePageTour('agents', () => !loading.value && !!data.value);
 const refreshing = ref(false);
 const error = ref<string | null>(null);
 // The filter lives in the URL (?q=), so Back, a reload and a shared link keep it; "/" focuses it

@@ -22,9 +22,10 @@ const enabled = computed({
 
 async function reset() {
   resetting.value = true;
-  await tours.resetSeen();
+  const ok = await tours.resetSeen();
   resetting.value = false;
-  showToast('success', t('gv.tours.reset_done'));
+  if (ok) showToast('success', t('gv.tours.reset_done'));
+  else showToast('error', t('common.error'), t('notifications.save_failed'));
 }
 </script>
 

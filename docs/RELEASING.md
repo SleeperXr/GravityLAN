@@ -20,7 +20,7 @@ from a laptop any more.
 |---|---|---|
 | `vX.Y.Z-rc.N` | `:X.Y.Z-rc.N`, `:next` | Testers who opt in. Never `:latest`. |
 | `vX.Y.Z` | `:X.Y.Z`, `:latest` | Everyone. When the commit already went out as a release candidate, the RC image is re-tagged, not rebuilt: what ships is what was tested. |
-| push to `main`, or a manual run of *Release images* on `main` | `:dev` | Test build of what is merged into `main`. |
+| push to `main`, or a manual run of *Release images* on `main` | `:dev` | Test build of what is merged into `main`. Pushes that come in while a build runs are folded into one build of the newest commit. |
 
 The workflow runs the whole CI first and refuses a tag that does not match `VERSION`. It needs the repository secrets
 `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`: a Docker Hub personal access token used for nothing else, with

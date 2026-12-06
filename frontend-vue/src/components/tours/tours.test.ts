@@ -101,3 +101,38 @@ describe('tour and dialogs', () => {
     stopTour();
   });
 });
+
+describe('action steps', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+
+  it('wait for a click only where a click can happen', async () => {
+    const { driver } = await import('driver.js');
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+    let steps: { advanceOn?: unknown; popover?: { showButtons?: string[] } }[] = [];
+    vi.mocked(driver).mockImplementation(((config: { steps: typeof steps }) => {
+      steps = config.steps;
+      return { drive: vi.fn(), destroy: vi.fn(), getActiveStep: () => undefined };
+    }) as never);
+    const { runTour, stopTour } = await import('./runTour');
+
+    // A running scan disables the button: the step offers "Next" instead
+    document.body.innerHTML = '<button data-tour="dashboard-scan" disabled></button>';
+    runTour('dashboard');
+    expect(steps[0].advanceOn).toBeUndefined();
+    expect(steps[0].popover?.showButtons).toContain('next');
+
+    document.body.innerHTML = '<button data-tour="dashboard-scan"></button>';
+    runTour('dashboard');
+    expect(steps[0].advanceOn).toBe('click');
+    expect(steps[0].popover?.showButtons).not.toContain('next');
+
+    // An empty subnet: only the grid itself, no tile to click
+    document.body.innerHTML = '<div data-tour="network-tiles"></div>';
+    runTour('network');
+    expect(steps[0].advanceOn).toBeUndefined();
+    stopTour();
+  });
+});

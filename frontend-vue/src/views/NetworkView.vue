@@ -34,7 +34,8 @@ const isMobile = useMediaQuery('(max-width: 767px)');
 
 const zoom = useStorage('gravityui.network.zoom', 1);
 const prefix = ref('');
-usePageTour('network', () => store.loaded);
+// Usage and tiles only show once a subnet is picked
+usePageTour('network', () => store.loaded && !!prefix.value);
 const areas = ref<AreasByPrefix>({});
 const busy = ref<Record<string, boolean>>({});
 const addOpen = ref(false);

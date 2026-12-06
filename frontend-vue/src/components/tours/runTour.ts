@@ -30,6 +30,12 @@ export function availableSteps(id: TourId, root: ParentNode = document) {
   });
 }
 
+/** Whether a click on this element can happen at all (a running scan disables its button) */
+function clickable(el: HTMLElement) {
+  if (el.matches(':disabled, [aria-disabled="true"]')) return false;
+  return el.matches('button, a[href], [role="button"], [aria-haspopup], tr, li');
+}
+
 export const isTourRunning = () => active !== null;
 
 /** End the running tour without counting it as seen (the page was left). */
@@ -43,8 +49,8 @@ export function stopTour() {
 interface RunOptions {
   /** Started on its own: the first bubble offers to switch tours off for good */
   auto?: boolean;
-  /** The tour ended, finished or skipped */
-  onEnd?: () => void;
+  /** The tour ended, finished or skipped; `complete` when the page showed every step */
+  onEnd?: (complete: boolean) => void;
   /** "Don't show tours" in the first bubble */
   onTurnOff?: () => void;
 }
@@ -55,20 +61,26 @@ export function runTour(id: TourId, options: RunOptions = {}): boolean {
   const found = availableSteps(id);
   if (found.length === 0) return false;
 
+  const complete = found.length === TOURS[id].steps.length;
   const text = (key: string) => t(`gv.tours.${id}.${key}`);
-  const steps: DriveStep[] = found.map(({ step, el }, index) => ({
-    element: el,
-    advanceOn: step.action ? 'click' : undefined,
-    popover: {
-      // No "Back" on the first bubble; an action step goes on with the click, not with "Next"
-      showButtons: [...(index > 0 ? (['previous'] as const) : []), ...(step.action ? [] : (['next'] as const)), 'close'],
-      title: text(`${step.key}_title`),
-      description: text(`${step.key}_text`),
-      side: step.side,
-      align: 'start',
-      instruction: step.action ? text(`${step.key}_do`) : undefined,
-    },
-  }));
+  const steps: DriveStep[] = found.map(({ step, el }, index) => {
+    // An action step waits for a click only where one is possible; otherwise it offers "Next"
+    const action = !!step.action && clickable(el);
+    return {
+      // Looked up again when the step starts: a filter meanwhile may have replaced the element
+      element: () => findTarget(step) ?? el,
+      advanceOn: action ? 'click' : undefined,
+      popover: {
+        // No "Back" on the first bubble; an action step goes on with the click, not with "Next"
+        showButtons: [...(index > 0 ? (['previous'] as const) : []), ...(action ? [] : (['next'] as const)), 'close'],
+        title: text(`${step.key}_title`),
+        description: text(`${step.key}_text`),
+        side: step.side,
+        align: 'start',
+        instruction: action ? text(`${step.key}_do`) : undefined,
+      },
+    };
+  });
 
   const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   const instance = driver({
@@ -115,7 +127,7 @@ export function runTour(id: TourId, options: RunOptions = {}): boolean {
       if (active?.driver !== instance) return;
       active.watcher.disconnect();
       active = null;
-      options.onEnd?.();
+      options.onEnd?.(complete);
     },
   });
   // A dialog or sheet opened meanwhile (a device, the scan dialog) takes over: the tour steps

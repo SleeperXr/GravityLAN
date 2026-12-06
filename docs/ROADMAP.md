@@ -23,7 +23,7 @@ on 2026-11-29; it migrates the database and changes how agents report, so it sta
 ## Phase 0 · Release foundation ✅
 
 - CI publishes images from tags: `vX.Y.Z` → `:X.Y.Z` + `:latest`, `vX.Y.Z-rc.N` → `:X.Y.Z-rc.N` + `:next`,
-  `:dev` from every push to `main`. A release re-tags the tested candidate instead of rebuilding it.
+  `:dev` from pushes to `main` (the newest one wins while a build runs). A release re-tags the tested candidate instead of rebuilding it.
 - [RELEASING.md](RELEASING.md): branches, test time by risk (7 days for migrations, background jobs,
   security stages and agent reporting; 2–3 days otherwise), checklist.
 - Release gates in CI: the frozen database of the previous release upgrades cleanly; the agent version

@@ -28,20 +28,33 @@ export const useTours = defineStore('tours', () => {
     return loading;
   }
 
-  async function save(next: TourState) {
+  // One write at a time, in order: a later choice must not be overtaken by an earlier save
+  let queue: Promise<unknown> = Promise.resolve();
+
+  /** Store the state; resolves false when the server did not take it. */
+  function save(next: TourState): Promise<boolean> {
     state.value = next;
-    try {
-      await api.updateSettings({ [SETTING_KEY]: JSON.stringify(next) });
-    } catch {
-      // Not saved: the tour may show once more next time, which is harmless
-    }
+    const write = queue.then(async () => {
+      try {
+        await api.updateSettings({ [SETTING_KEY]: JSON.stringify(next) });
+        return true;
+      } catch {
+        // Not saved: the tour may show once more next time, which is harmless
+        return false;
+      }
+    });
+    queue = write;
+    return write;
   }
 
   const isTourDue = (id: TourId) => loaded.value && isDue(state.value, id);
 
-  function markSeen(id: TourId) {
-    if (state.value.seen[id] === TOURS[id].version) return Promise.resolve();
-    return save({ ...state.value, seen: { ...state.value.seen, [id]: TOURS[id].version } });
+  async function markSeen(id: TourId) {
+    // Built from the stored state only: from the defaults it would switch tours back on and
+    // forget the others. Without it (offline) the tour simply counts as unseen.
+    await load();
+    if (!loaded.value || state.value.seen[id] === TOURS[id].version) return;
+    await save({ ...state.value, seen: { ...state.value.seen, [id]: TOURS[id].version } });
   }
 
   /** Switch the automatic start on or off; the "?" button works either way. */

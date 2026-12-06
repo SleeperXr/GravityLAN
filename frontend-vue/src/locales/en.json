@@ -1002,7 +1002,7 @@
         "devices_title": "Your devices",
         "devices_text": "Devices are sorted into groups. Click one for details, services and history. Press / to jump to the search.",
         "scan_title": "Find new devices",
-        "scan_text": "A scan searches your networks and adds new devices. After that it runs on its own at regular intervals.",
+        "scan_text": "A scan searches your networks and adds new devices. To have it run on its own, set an interval under Settings → Network scan.",
         "scan_do": "Click “Scan” to try it."
       },
       "health": {
