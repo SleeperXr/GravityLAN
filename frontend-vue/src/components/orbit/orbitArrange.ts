@@ -107,3 +107,13 @@ export function matchesSearch(device: Device, query: string): boolean {
   if (!q) return true;
   return [device.display_name, device.hostname, device.ip].some((v) => (v || '').toLowerCase().includes(q));
 }
+
+/**
+ * Devices the map placed by guessing: no link to the body they circle (and no host they belong to as a VM or
+ * container), so they sit next to a star or a guessed access point. Stars are never unassigned.
+ */
+export function unassignedBodies(bodies: Map<number, OrbitBody>): OrbitBody[] {
+  return [...bodies.values()].filter(
+    (b) => b.kind !== 'star' && b.parentLinkId == null && !(b.device.parent_id != null && b.parentId === b.device.parent_id),
+  );
+}

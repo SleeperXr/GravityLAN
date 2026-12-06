@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Device } from '@/types';
 import { resolveOrbitSystem, type OrbitLink } from './orbitModel';
-import { detectedKind, effectiveKind, matchesSearch, planArrange } from './orbitArrange';
+import { detectedKind, effectiveKind, matchesSearch, planArrange, unassignedBodies } from './orbitArrange';
 
 vi.mock('@/lib/networks', () => ({ networkColor: () => 'var(--line-1)' }));
 
@@ -66,5 +66,19 @@ describe('arrange assistant plan', () => {
     expect(matchesSearch(dev(9), '10.0.0.9')).toBe(true);
     expect(matchesSearch(dev(9), 'x')).toBe(false);
     expect(matchesSearch(dev(9), '  ')).toBe(true);
+  });
+});
+
+describe('unassigned devices', () => {
+  it('lists the devices the map only guessed a place for, never the star', () => {
+    // 4 and 6 sit next to the router without a link; the WLAN client 5 next to a guessed AP
+    expect(unassignedBodies(bodies).map((b) => b.id)).toEqual([4, 5, 6]);
+  });
+
+  it('leaves out linked devices and VMs on their own host', () => {
+    const withGuest = [...devices, dev(7, { is_host: true }), dev(8, { parent_id: 7 })];
+    const linked = [...links, link(3, 2, 4), link(4, 2, 7)];
+    const map = resolveOrbitSystem(withGuest, linked, new Set([1]));
+    expect(unassignedBodies(map).map((b) => b.id)).toEqual([5, 6]);
   });
 });

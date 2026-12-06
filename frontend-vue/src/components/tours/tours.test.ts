@@ -1,0 +1,75 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import gravityDE from '@/locales/de.json';
+import gravityEN from '@/locales/en.json';
+import { availableSteps, findTarget } from './runTour';
+import { isDue, parseTourState, TOURS, type TourId } from './tours';
+
+vi.mock('driver.js', () => ({ driver: vi.fn() }));
+
+describe('tour state', () => {
+  it('reads what the backend stores and drops the rest', () => {
+    expect(parseTourState(undefined)).toEqual({ off: false, seen: {} });
+    expect(parseTourState('not json')).toEqual({ off: false, seen: {} });
+    expect(parseTourState('{"off": true, "seen": {"dashboard": 1, "Bad": 2, "health": "1", "logs": -1}}')).toEqual({
+      off: true,
+      seen: { dashboard: 1 },
+    });
+  });
+
+  it('is due until its current version was seen, and never while tours are off', () => {
+    const id: TourId = 'dashboard';
+    expect(isDue({ off: false, seen: {} }, id)).toBe(true);
+    expect(isDue({ off: false, seen: { dashboard: TOURS[id].version } }, id)).toBe(false);
+    expect(isDue({ off: false, seen: { dashboard: TOURS[id].version - 1 } }, id)).toBe(true);
+    expect(isDue({ off: true, seen: {} }, id)).toBe(false);
+  });
+});
+
+describe('tour texts', () => {
+  it.each([
+    ['de', gravityDE],
+    ['en', gravityEN],
+  ])('every step has a title and text in %s', (_lang, locale) => {
+    const texts = (locale as unknown as { gv: { tours: Record<string, Record<string, string>> } }).gv.tours;
+    for (const tour of Object.values(TOURS)) {
+      for (const step of tour.steps) {
+        expect(texts[tour.id]?.[`${step.key}_title`], `${tour.id}.${step.key}_title`).toBeTruthy();
+        expect(texts[tour.id]?.[`${step.key}_text`], `${tour.id}.${step.key}_text`).toBeTruthy();
+        if (step.action) expect(texts[tour.id]?.[`${step.key}_do`], `${tour.id}.${step.key}_do`).toBeTruthy();
+      }
+    }
+  });
+});
+
+describe('finding step targets', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+
+  /** jsdom lays nothing out: elements marked `data-hidden` count as not shown */
+  function layout() {
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (this: HTMLElement) {
+      return (this.hasAttribute('data-hidden') ? [] : [{}]) as unknown as DOMRectList;
+    });
+  }
+
+  it('leaves out steps whose element the page does not show', () => {
+    layout();
+    document.body.innerHTML = `
+      <div data-tour="dashboard-pulse"></div>
+      <div data-tour="dashboard-orbit" data-hidden></div>
+      <button data-tour="dashboard-scan"></button>`;
+    expect(availableSteps('dashboard').map(({ step }) => step.key)).toEqual(['pulse', 'scan']);
+  });
+
+  it('takes the first visible of several targets, and an inner part of a marked element', () => {
+    layout();
+    document.body.innerHTML = `
+      <table><tr data-tour="health-table" data-hidden><td></td></tr></table>
+      <ul><li data-tour="health-cards" id="card"></li></ul>
+      <div data-tour="logs-tabs"><div role="tablist" id="list"></div></div>`;
+    expect(findTarget(TOURS.health.steps.find((s) => s.key === 'list')!)?.id).toBe('card');
+    expect(findTarget(TOURS.logs.steps.find((s) => s.key === 'tabs')!)?.id).toBe('list');
+  });
+});

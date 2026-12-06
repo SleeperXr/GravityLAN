@@ -969,6 +969,91 @@
       "error_unknown_keys": "Unknown colour names: {{keys}}. The template lists every allowed one.",
       "error_bad_value": "“{{key}}” is not a hex colour (#rgb, #rrggbb or #rrggbbaa).",
       "error_too_large": "The file is larger than {{max}} KB."
+    },
+    "tray": {
+      "title": "Not assigned",
+      "hint": "Drag by the handle onto a switch, AP, host or the router. A click selects the device.",
+      "empty": "Every device hangs on something.",
+      "drag": "Drag {{name}} onto a device",
+      "guessed": "guessed: {{name}}",
+      "open_list": "Assign several at once from a list",
+      "drop_hint": "Release over a device, Esc cancels"
+    },
+    "tours": {
+      "start": "Tour of this page",
+      "next": "Next",
+      "back": "Back",
+      "done": "Done",
+      "skip": "Skip",
+      "turn_off": "Don't show tours again",
+      "progress": "{{current}} of {{total}}",
+      "setting_title": "Page tours",
+      "setting_text": "The first time you open a page, a short tour points out what matters. The ? at the top of each page starts it again at any time.",
+      "setting_auto": "Show on first visit",
+      "reset": "Show all again",
+      "reset_done": "The tours appear again the next time you open each page.",
+      "dashboard": {
+        "pulse_title": "Your network at a glance",
+        "pulse_text": "This line tells you right away whether everything is running. If a device stands out, click it to open its details.",
+        "lines_title": "Your networks as lines",
+        "lines_text": "Each line is a subnet with its status. Click a line and the list below shows only its devices.",
+        "orbit_title": "Orbit map",
+        "orbit_text": "This shows what connects to what: the router in the middle, switches and access points around it, devices on the outside. Use “Edit orbit” to arrange the map yourself.",
+        "devices_title": "Your devices",
+        "devices_text": "Devices are sorted into groups. Click one for details, services and history. Press / to jump to the search.",
+        "scan_title": "Find new devices",
+        "scan_text": "A scan searches your networks and adds new devices. After that it runs on its own at regular intervals.",
+        "scan_do": "Click “Scan” to try it."
+      },
+      "health": {
+        "score_title": "Overall health",
+        "score_text": "The score from 0 to 100 combines reachability, latency and warnings. Next to it you see how many devices are online.",
+        "period_title": "Time range",
+        "period_text": "Sets the period that uptime and history are calculated over.",
+        "filter_title": "Only what matters",
+        "filter_text": "Filter for “Critical / Offline”, for example, when you want to know quickly what is wrong.",
+        "list_title": "Details for a device",
+        "list_text": "Each row shows status, uptime and latency. The bell decides whether an outage notifies you around the clock.",
+        "list_do": "Click a device to open its history."
+      },
+      "network": {
+        "subnets_title": "Your subnets",
+        "subnets_text": "Switch between your networks here, or add a new one with “Add subnet”.",
+        "usage_title": "Usage",
+        "usage_text": "How many addresses are used and free, split into devices, discovered hosts and reservations.",
+        "areas_title": "Areas",
+        "areas_text": "Split the network into areas such as DHCP, servers or IoT. They show in colour above the tiles.",
+        "tiles_title": "One tile per address",
+        "tiles_text": "Used addresses are coloured, free ones empty. From a tile you reserve the address, monitor a host or add it as a device.",
+        "tiles_do": "Click a coloured tile."
+      },
+      "agents": {
+        "empty_title": "No agents yet",
+        "empty_text": "An agent reports a machine's CPU, RAM, updates and pending reboots. You install it from a device's details on the overview, in the “Agent” tab.",
+        "stats_title": "All agents together",
+        "stats_text": "How many agents are connected and how busy the machines are on average.",
+        "list_title": "One agent per row",
+        "list_text": "Badges show pending updates, patches or a needed reboot. Click a row to expand details and history.",
+        "analytics_title": "Overall analytics",
+        "analytics_text": "Compares the load of all agents over time."
+      },
+      "ssh": {
+        "sections_title": "Terminal, keys, known hosts",
+        "sections_text": "Switch between your open terminals, your SSH keys and the saved host fingerprints here.",
+        "targets_title": "Connect",
+        "targets_text": "Pick a saved profile or a device from your network. Each connection opens in its own tab and keeps running when you switch pages.",
+        "keys_title": "Keys instead of passwords",
+        "keys_text": "Signing in with an SSH key is the safest way. Create one once and use it for all profiles.",
+        "keys_do": "Click “Keys” to see your keys."
+      },
+      "logs": {
+        "tabs_title": "Live log and audit",
+        "tabs_text": "The live log shows what the server is doing right now. The audit records who changed what and when.",
+        "level_title": "Filter by severity",
+        "level_text": "Show only warnings or errors. The number tells you how many have come in.",
+        "pause_title": "Pause",
+        "pause_text": "Stops the view so you can read in peace. Copy takes all visible lines."
+      }
     }
   }
 }

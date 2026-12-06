@@ -105,3 +105,23 @@ async def test_orbit_visibility_is_writable_and_checked(client, admin_token):
     for bad in ("not json", "[3]", '{"router": false}', '{"3": "no"}'):
         res = await client.post("/api/settings", json={"ui.orbit_visibility": bad}, headers=headers)
         assert res.status_code == 400, bad
+
+
+@pytest.mark.asyncio
+async def test_tour_state_is_writable_and_checked(client, admin_token):
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    value = '{"off": false, "seen": {"dashboard": 1, "health": 2}}'
+    ok = await client.post("/api/settings", json={"ui.tours": value}, headers=headers)
+    assert ok.status_code == 200
+    stored = await client.get("/api/settings", headers=headers)
+    assert stored.json()["ui.tours"] == value
+    for good in ('{}', '{"off": true}', '{"seen": {}}'):
+        res = await client.post("/api/settings", json={"ui.tours": good}, headers=headers)
+        assert res.status_code == 200, good
+    for bad in (
+        "not json", "[]", '{"off": "yes"}', '{"seen": []}', '{"seen": {"Dashboard": 1}}',
+        '{"seen": {"dashboard": "1"}}', '{"seen": {"dashboard": true}}', '{"seen": {"dashboard": -1}}',
+        '{"seen": {"dashboard": 1000}}', '{"extra": 1}',
+    ):
+        res = await client.post("/api/settings", json={"ui.tours": bad}, headers=headers)
+        assert res.status_code == 400, bad
