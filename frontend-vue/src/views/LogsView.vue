@@ -10,6 +10,7 @@ import AuditLog from '@/components/logstream/AuditLog.vue';
 import { MAX_LINES, countLevels, filterLogs, parseLogLine, type LogLevel, type LogLine } from '@/components/logstream/logModel';
 import { copyText } from '@/lib/clipboard';
 import { useToast } from '@/composables/useToast';
+import { usePageTour } from '@/composables/usePageTour';
 import { formatDateTime, t } from '@/i18n';
 
 /**
@@ -43,6 +44,8 @@ const tabs = computed(() => [
   { value: 'live', label: t('gv.audit.tab_live'), icon: Terminal },
   { value: 'audit', label: t('gv.audit.tab_audit'), icon: ScrollText },
 ]);
+// The tour explains the live log, so it waits until that tab is open
+usePageTour('logs', () => tab.value === 'live');
 
 function open() {
   close();
@@ -124,19 +127,19 @@ const fullTime = (line: LogLine) =>
 
 <template>
   <div class="mx-auto flex h-full min-h-[30rem] max-w-[1800px] flex-col gap-4 px-4 py-5 md:px-8 md:py-7">
-    <PageHeader :title="t('sidebar.logs')" :description="tab === 'audit' ? t('gv.audit.subtitle') : t('gv.logs.subtitle')">
+    <PageHeader tour="logs" :title="t('sidebar.logs')" :description="tab === 'audit' ? t('gv.audit.subtitle') : t('gv.logs.subtitle')">
       <span v-if="tab === 'live'" class="flex items-center gap-2 text-xs font-medium" :class="connected ? 'text-accent-text' : paused ? 'text-fg-subtle' : 'text-danger-text'" role="status">
         <span class="size-2 rounded-full" :class="connected ? 'bg-accent shadow-[0_0_8px_var(--gl-accent)]' : paused ? 'bg-fg-subtle' : 'bg-danger'" aria-hidden="true" />
         {{ connected ? t('gv.logs.live') : paused ? t('gv.logs.paused') : t('gv.logs.reconnecting') }}
       </span>
     </PageHeader>
 
-    <Tabs v-model="tab" :tabs="tabs" :label="t('sidebar.logs')" list-class="px-0">
+    <Tabs v-model="tab" data-tour="logs-tabs" :tabs="tabs" :label="t('sidebar.logs')" list-class="px-0">
       <template #live>
     <!-- h-full: the tab panel is no flex container, so without it the log grows with every line and the page scrolls instead -->
     <div class="flex h-full min-h-0 flex-col gap-4 pt-4">
     <div class="flex flex-wrap items-center gap-2">
-      <div class="flex rounded-md border border-line bg-sunken p-0.5" role="group" :aria-label="t('gv.logs.level')">
+      <div data-tour="logs-level" class="flex rounded-md border border-line bg-sunken p-0.5" role="group" :aria-label="t('gv.logs.level')">
         <button
           v-for="opt in (['all', 'warning', 'error'] as const)"
           :key="opt"
@@ -156,7 +159,7 @@ const fullTime = (line: LogLine) =>
         <input ref="searchInputRef" v-model="search" type="search" :placeholder="t('gv.logs.search')" class="h-9 max-md:h-11 w-full rounded-md border border-field-line bg-surface pr-3 pl-9 text-sm text-fg placeholder:text-fg-subtle hover:border-fg-subtle focus:border-accent focus:outline-none" />
       </label>
       <div class="ml-auto flex gap-1">
-        <Button size="icon" variant="ghost" :aria-label="paused ? t('common.resume') : t('common.pause')" :title="paused ? t('common.resume') : t('common.pause')" :aria-pressed="paused" @click="paused = !paused">
+        <Button data-tour="logs-pause" size="icon" variant="ghost" :aria-label="paused ? t('common.resume') : t('common.pause')" :title="paused ? t('common.resume') : t('common.pause')" :aria-pressed="paused" @click="paused = !paused">
           <component :is="paused ? Play : Pause" aria-hidden="true" />
         </Button>
         <Button size="icon" variant="ghost" :aria-label="t('common.copy')" :title="t('common.copy')" :disabled="visible.length === 0" @click="copyVisible"><Copy aria-hidden="true" /></Button>
