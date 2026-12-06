@@ -91,7 +91,7 @@ Full changelog: https://github.com/SleeperXr/GravityLAN/blob/main/CHANGELOG.md
   <WebUI>http://[IP]:[PORT:8000]</WebUI>
   <TemplateURL/>
   <Icon>https://raw.githubusercontent.com/SleeperXr/GravityLAN/main/assets/logo.png</Icon>
-  <ExtraParams>--cap-add=NET_RAW --cap-add=NET_ADMIN</ExtraParams>
+  <ExtraParams>--hostname=gravitylan --cap-add=NET_RAW --cap-add=NET_ADMIN</ExtraParams>
   <Screenshot>https://raw.githubusercontent.com/SleeperXr/GravityLAN/main/docs/screenshots/vue/overview.png</Screenshot>
   <Screenshot>https://raw.githubusercontent.com/SleeperXr/GravityLAN/main/docs/screenshots/vue/orbit.png</Screenshot>
   <Screenshot>https://raw.githubusercontent.com/SleeperXr/GravityLAN/main/docs/screenshots/vue/racks.png</Screenshot>

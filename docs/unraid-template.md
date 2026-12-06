@@ -13,6 +13,7 @@ GravityLAN provides an official Unraid Community Applications Docker template.
 | Parameter | Value | Description |
 |---|---|---|
 | **Network Mode** | `host` | Essential for Layer-2 ARP sweeps, mDNS discovery, and Nmap subnet scans (or use `br0` / `br0.<VLAN>` for dedicated container IPs). |
+| **Hostname** | `gravitylan` | Set with `--hostname=gravitylan` in `<ExtraParams>`. Without it Docker names the container after its short ID (e.g. `f16464b233e9`), and that name shows up in the container shell, logs and, on `br0`/VLAN networks, on the LAN. Change it under *Extra Parameters* (e.g. `--hostname=gravitylan-dev` for a second, test container). Containers installed before the template carried it keep their own Extra Parameters: add it there yourself. In `host` mode the LAN keeps seeing the Unraid server's name. |
 | **Capabilities** | `NET_RAW`, `NET_ADMIN` | Configured via `<ExtraParams>` for raw socket scanning without `--privileged=true`. |
 | **App Data** | `/mnt/user/appdata/gravitylan` | Mapped to `/app/data` inside the container for SQLite DB (`gravitylan.db`, `telemetry.db`), automatic pre-migration backups (`data/backups/`), and `ssh_vault.key`. One container per directory: GravityLAN runs as a single process, so a second container on the same path is not supported. |
 | **WebUI Port** | `8000` | Default listening port (`http://[IP]:8000`). |

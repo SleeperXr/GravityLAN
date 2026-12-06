@@ -2,6 +2,7 @@ services:
   gravitylan:
     image: sleeperxr/gravitylan:latest
     container_name: GravityLAN
+    hostname: gravitylan
     restart: unless-stopped
     ports:
       - "8000:8000"
