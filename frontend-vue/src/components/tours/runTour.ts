@@ -64,15 +64,18 @@ export function runTour(id: TourId, options: RunOptions = {}): boolean {
   const complete = found.length === TOURS[id].steps.length;
   const text = (key: string) => t(`gv.tours.${id}.${key}`);
   const steps: DriveStep[] = found.map(({ step, el }, index) => {
-    // An action step waits for a click only where one is possible; otherwise it offers "Next"
+    // An action step goes on with the click it asks for, where one is possible. "Next" stays
+    // in every bubble: the page can change under a running step (a scan starts and disables
+    // its button, a filter empties the list, another subnet has no tiles), and no step may
+    // become a dead end.
     const action = !!step.action && clickable(el);
     return {
       // Looked up again when the step starts: a filter meanwhile may have replaced the element
       element: () => findTarget(step) ?? el,
       advanceOn: action ? 'click' : undefined,
       popover: {
-        // No "Back" on the first bubble; an action step goes on with the click, not with "Next"
-        showButtons: [...(index > 0 ? (['previous'] as const) : []), ...(action ? [] : (['next'] as const)), 'close'],
+        // No "Back" on the first bubble
+        showButtons: [...(index > 0 ? (['previous'] as const) : []), 'next', 'close'],
         title: text(`${step.key}_title`),
         description: text(`${step.key}_text`),
         side: step.side,

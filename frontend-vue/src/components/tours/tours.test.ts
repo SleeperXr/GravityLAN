@@ -127,12 +127,14 @@ describe('action steps', () => {
     document.body.innerHTML = '<button data-tour="dashboard-scan"></button>';
     runTour('dashboard');
     expect(steps[0].advanceOn).toBe('click');
-    expect(steps[0].popover?.showButtons).not.toContain('next');
+    // "Next" stays, in case the button is disabled while the step is open (a scan starts)
+    expect(steps[0].popover?.showButtons).toContain('next');
 
     // An empty subnet: only the grid itself, no tile to click
     document.body.innerHTML = '<div data-tour="network-tiles"></div>';
     runTour('network');
     expect(steps[0].advanceOn).toBeUndefined();
+    expect(steps[0].popover?.showButtons).toContain('next');
     stopTour();
   });
 });

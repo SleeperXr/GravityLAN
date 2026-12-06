@@ -14,12 +14,19 @@ export const useTours = defineStore('tours', () => {
   const state = ref<TourState>({ off: false, seen: {} });
   const loaded = ref(false);
   let loading: Promise<void> | null = null;
+  // Tours finished while the stored state could not be read: kept here and merged in (and saved)
+  // once a later load works, so they do not start again
+  let pendingSeen: Partial<Record<TourId, number>> = {};
 
   function load() {
     loading ??= (async () => {
       try {
-        state.value = parseTourState((await api.getSettings())[SETTING_KEY]);
+        const stored = parseTourState((await api.getSettings())[SETTING_KEY]);
+        const missing = Object.entries(pendingSeen).some(([id, v]) => stored.seen[id as TourId] !== v);
+        state.value = { ...stored, seen: { ...stored.seen, ...pendingSeen } };
+        pendingSeen = {};
         loaded.value = true;
+        if (missing) void save(state.value);
       } catch {
         // Offline or no settings:read: no tour starts on its own, the "?" button still works
         loading = null;
@@ -51,9 +58,13 @@ export const useTours = defineStore('tours', () => {
 
   async function markSeen(id: TourId) {
     // Built from the stored state only: from the defaults it would switch tours back on and
-    // forget the others. Without it (offline) the tour simply counts as unseen.
+    // forget the others. Without it (offline) it waits for the next load that works.
     await load();
-    if (!loaded.value || state.value.seen[id] === TOURS[id].version) return;
+    if (!loaded.value) {
+      pendingSeen[id] = TOURS[id].version;
+      return;
+    }
+    if (state.value.seen[id] === TOURS[id].version) return;
     await save({ ...state.value, seen: { ...state.value.seen, [id]: TOURS[id].version } });
   }
 
