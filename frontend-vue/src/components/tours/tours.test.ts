@@ -73,3 +73,31 @@ describe('finding step targets', () => {
     expect(findTarget(TOURS.logs.steps.find((s) => s.key === 'tabs')!)?.id).toBe('list');
   });
 });
+
+describe('tour and dialogs', () => {
+  it('does not take its own bubble for an app dialog', async () => {
+    const { driver } = await import('driver.js');
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue([{}] as unknown as DOMRectList);
+    const destroy = vi.fn();
+    vi.mocked(driver).mockReturnValue({ drive: vi.fn(), destroy, getActiveStep: () => ({}) } as never);
+    const { runTour, isTourRunning, stopTour } = await import('./runTour');
+    document.body.innerHTML = '<div data-tour="logs-level"></div>';
+    expect(runTour('logs')).toBe(true);
+
+    const bubble = document.createElement('div');
+    bubble.className = 'driver-popover';
+    bubble.setAttribute('role', 'dialog');
+    document.body.append(bubble);
+    await Promise.resolve();
+    expect(isTourRunning()).toBe(true);
+
+    // An app dialog opening ends the tour (without the onEnd that marks it seen)
+    const sheet = document.createElement('div');
+    sheet.setAttribute('role', 'dialog');
+    document.body.append(sheet);
+    await Promise.resolve();
+    expect(isTourRunning()).toBe(false);
+    expect(destroy).toHaveBeenCalled();
+    stopTour();
+  });
+});
