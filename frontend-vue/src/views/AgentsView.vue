@@ -21,6 +21,7 @@ import { pendingHostRelation } from '@/lib/agentHost';
 import { useNetworkStore } from '@/stores/network';
 import { confirmAction } from '@/composables/useConfirm';
 import { useToast } from '@/composables/useToast';
+import { usePageTour } from '@/composables/usePageTour';
 import { formatDateTime, formatNumber, t } from '@/i18n';
 
 /** Every installed agent: load, uptime, pending updates; a row opens telemetry and patching. */
@@ -37,6 +38,8 @@ const { showToast } = useToast();
 const store = useNetworkStore();
 const data = ref<Overview | null>(null);
 const loading = ref(true);
+// Only on a real answer: over the error state the tour would show the wrong steps and count as seen
+usePageTour('agents', () => !loading.value && !!data.value);
 const refreshing = ref(false);
 const error = ref<string | null>(null);
 // The filter lives in the URL (?q=), so Back, a reload and a shared link keep it; "/" focuses it
@@ -126,7 +129,7 @@ const hours = (a: AgentRow): (number | null)[] => (a.uptime_history?.length ? a.
 
 <template>
   <div class="mx-auto max-w-[1800px] space-y-5 px-4 py-5 md:px-8 md:py-7">
-    <PageHeader :title="t('agents_page.title')" :description="t('agents_page.subtitle', { count: data?.total_agents ?? 0 })">
+    <PageHeader tour="agents" :title="t('agents_page.title')" :description="t('agents_page.subtitle', { count: data?.total_agents ?? 0 })">
       <Button v-if="outdatedCount > 0" class="border-maint/40 text-maint-text" @click="updateCenterOpen = true">
         <RefreshCw aria-hidden="true" />{{ outdatedCount }}<span class="hidden sm:inline">{{ t('dashboard.agent_updates') }}</span>
       </Button>
@@ -141,7 +144,7 @@ const hours = (a: AgentRow): (number | null)[] => (a.uptime_history?.length ? a.
         <Search class="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-fg-subtle" aria-hidden="true" />
         <input ref="searchInputRef" v-model="search" type="search" :placeholder="t('agents_page.search_placeholder')" class="h-9 max-md:h-11 w-full rounded-md border border-field-line bg-surface pr-3 pl-9 text-sm text-fg placeholder:text-fg-subtle hover:border-fg-subtle focus:border-accent focus:outline-none" />
       </label>
-      <div class="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-line bg-surface px-3.5 py-2 text-xs" :aria-label="t('agents_page.title')">
+      <div data-tour="agents-stats" class="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-md border border-line bg-surface px-3.5 py-2 text-xs" :aria-label="t('agents_page.title')">
         <span class="flex items-baseline gap-1.5">
           <span class="text-fg-subtle">{{ t('agents_page.nodes') }}:</span>
           <span class="font-mono font-semibold text-accent-text tabular">{{ data?.active_agents ?? 0 }}</span>
@@ -163,14 +166,14 @@ const hours = (a: AgentRow): (number | null)[] => (a.uptime_history?.length ? a.
           <span class="font-mono font-semibold text-fg tabular">{{ formatNumber(data?.total_data_points ?? 0) }}</span>
         </span>
       </div>
-      <Button class="ml-auto" @click="showGlobal = true"><Activity aria-hidden="true" />{{ t('agents_page.global_analytics') }}</Button>
+      <Button data-tour="agents-analytics" class="ml-auto" @click="showGlobal = true"><Activity aria-hidden="true" />{{ t('agents_page.global_analytics') }}</Button>
     </div>
 
     <div v-if="loading" class="space-y-2">
       <Skeleton v-for="i in 4" :key="i" class="h-20" />
     </div>
     <ErrorState v-else-if="error" :title="t('gv.agents.load_failed')" :message="error" :retrying="refreshing" @retry="load(false)" />
-    <EmptyState v-else-if="agents.length === 0" :icon="Server" :title="t('agent_detail.no_agents')" />
+    <EmptyState v-else-if="agents.length === 0" data-tour="agents-empty" :icon="Server" :title="t('agent_detail.no_agents')" />
 
     <section v-else class="gl-card overflow-hidden">
       <div class="hidden grid-cols-[minmax(0,2.2fr)_minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1.3fr)_minmax(0,0.8fr)] gap-4 border-b border-line px-4 py-2 text-xs font-medium text-fg-subtle lg:grid" aria-hidden="true">
@@ -181,7 +184,7 @@ const hours = (a: AgentRow): (number | null)[] => (a.uptime_history?.length ? a.
         <span class="text-right">{{ t('agents_page.col_activity') }}</span>
       </div>
       <ul class="divide-y divide-line">
-        <li v-for="agent in agents" :key="agent.device_id" :class="expandedId === agent.device_id && 'bg-raised/40'">
+        <li v-for="(agent, i) in agents" :key="agent.device_id" :data-tour="i === 0 ? 'agents-list' : undefined" :class="expandedId === agent.device_id && 'bg-raised/40'">
           <button
             type="button"
             class="grid w-full grid-cols-1 gap-3 px-4 py-3 text-left transition-colors hover:bg-hover lg:grid-cols-[minmax(0,2.2fr)_minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,1.3fr)_minmax(0,0.8fr)] lg:items-center lg:gap-4"

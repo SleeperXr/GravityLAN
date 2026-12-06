@@ -11,6 +11,7 @@ import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
 import { queryCodecs, useQueryState } from '@/composables/useQueryState';
 import { useSlashFocus } from '@/composables/useSlashFocus';
+import { usePageTour } from '@/composables/usePageTour';
 import { swapGroupOrder } from '@/lib/dashboardLayout';
 import { isAgentOutdated } from '@/lib/agent';
 import { deviceLabel } from '@/lib/networks';
@@ -51,6 +52,7 @@ const collapsed = useStorage<(number | 'none')[]>('gravityui.dashboard.collapsed
 const orbitCollapsed = useStorage<boolean>('gravityui.dashboard.orbit_collapsed', false);
 
 const editMode = ref(false);
+usePageTour('dashboard', () => store.loaded && !editMode.value);
 const selectedIds = ref(new Set<number>());
 const refreshingAll = ref(false);
 const updateCenterOpen = ref(false);
@@ -262,8 +264,8 @@ function clearFilters() {
 <template>
   <div class="mx-auto max-w-[1800px] space-y-6 px-4 py-5 md:px-8 md:py-7">
     <!-- Phones: the status line comes before search and actions, the quick glance is what a phone is for -->
-    <NetworkPulse v-if="isMobile && store.loaded && store.totalCount > 0 && !editMode" :devices="store.devices" :updated="store.lastUpdated" :failed="!!store.error" @open="(d) => openEditor(d)" />
-    <PageHeader :title="t('sidebar.dashboard')" :description="t('dashboard.devices_sections', { devices: store.totalCount, groups: store.groups.length })">
+    <NetworkPulse data-tour="dashboard-pulse" v-if="isMobile && store.loaded && store.totalCount > 0 && !editMode" :devices="store.devices" :updated="store.lastUpdated" :failed="!!store.error" @open="(d) => openEditor(d)" />
+    <PageHeader tour="dashboard" :title="t('sidebar.dashboard')" :description="t('dashboard.devices_sections', { devices: store.totalCount, groups: store.groups.length })">
       <template v-if="!editMode">
         <!-- A row of its own on phones; squeezed between the buttons it shrank to its icon -->
         <label v-if="store.totalCount > 0" class="relative w-full sm:w-80">
@@ -297,7 +299,7 @@ function clearFilters() {
           @toggle-orbit="orbitCollapsed = !orbitCollapsed"
           @view="(mode) => (storedView = mode)"
         />
-        <Button variant="primary" :disabled="store.isScanning" @click="scan.openDialog()">
+        <Button variant="primary" data-tour="dashboard-scan" :disabled="store.isScanning" @click="scan.openDialog()">
           <Radar :class="store.isScanning && 'animate-spin'" aria-hidden="true" />{{ store.isScanning ? t('dashboard.scanning') : t('dashboard.scan') }}
         </Button>
       </template>
@@ -316,8 +318,8 @@ function clearFilters() {
     <!-- Status first: the one-line answer, the status board, what needs attention, then the orbit map -->
     <template v-if="store.loaded && store.totalCount > 0 && !editMode">
       <div class="space-y-3">
-        <NetworkPulse v-if="!isMobile" :devices="store.devices" :updated="store.lastUpdated" :failed="!!store.error" @open="(d) => openEditor(d)" />
-        <LineStatusBoard v-if="store.subnets.length > 0" :subnets="store.subnets" :devices="store.devices" :active="lineFilter" @select="(id) => (lineFilter = id)" />
+        <NetworkPulse v-if="!isMobile" data-tour="dashboard-pulse" :devices="store.devices" :updated="store.lastUpdated" :failed="!!store.error" @open="(d) => openEditor(d)" />
+        <LineStatusBoard v-if="store.subnets.length > 0" data-tour="dashboard-lines" :subnets="store.subnets" :devices="store.devices" :active="lineFilter" @select="(id) => (lineFilter = id)" />
         <MacConflictsPanel
           v-if="store.macConflicts.length > 0"
           :groups="store.macConflicts"
@@ -365,7 +367,7 @@ function clearFilters() {
           @open-patches="router.push('/agents')"
         />
         <!-- Title and edit link sit above the map: on top of it the map's own search covered them -->
-        <div class="gl-card flex h-[24rem] flex-col overflow-hidden md:h-[32rem]">
+        <div data-tour="dashboard-orbit" class="gl-card flex h-[24rem] flex-col overflow-hidden md:h-[32rem]">
           <div class="flex items-center justify-between gap-3 border-b border-line px-4 py-2.5">
             <div class="min-w-0">
               <p class="text-sm font-semibold text-fg">{{ t('gv.plan.title') }}</p>
@@ -410,7 +412,7 @@ function clearFilters() {
     </div>
     <div v-else-if="store.totalCount === 0" class="gl-card">
       <EmptyState :icon="Server" :title="t('dashboard.no_devices_title')" :description="t('dashboard.no_devices_text')">
-        <Button variant="primary" @click="scan.openDialog()"><Radar aria-hidden="true" />{{ t('dashboard.scan_now') }}</Button>
+        <Button variant="primary" data-tour="dashboard-scan" @click="scan.openDialog()"><Radar aria-hidden="true" />{{ t('dashboard.scan_now') }}</Button>
       </EmptyState>
     </div>
     <div v-else-if="filtering && filteredDevices.length === 0" class="gl-card">
@@ -424,6 +426,7 @@ function clearFilters() {
         v-for="({ group, devices }, index) in sections"
         :key="group ? group.id : 'none'"
         ref="groupRefs"
+        :data-tour="index === 0 ? 'dashboard-devices' : undefined"
         :group="group"
         :devices="devices"
         :is-first="index === 0"

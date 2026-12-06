@@ -969,6 +969,91 @@
       "error_unknown_keys": "Unbekannte Farbnamen: {{keys}}. Die Vorlage zeigt alle erlaubten.",
       "error_bad_value": "„{{key}}“ ist keine Hex-Farbe (#rgb, #rrggbb oder #rrggbbaa).",
       "error_too_large": "Die Datei ist größer als {{max}} KB."
+    },
+    "tray": {
+      "title": "Nicht zugeordnet",
+      "hint": "Am Griff auf einen Switch, AP, Host oder den Router ziehen. Ein Klick wählt das Gerät aus.",
+      "empty": "Alle Geräte hängen an etwas.",
+      "drag": "{{name}} auf ein Gerät ziehen",
+      "guessed": "geraten: {{name}}",
+      "open_list": "Mehrere auf einmal per Liste zuordnen",
+      "drop_hint": "Auf einem Gerät loslassen, Esc bricht ab"
+    },
+    "tours": {
+      "start": "Tour für diese Seite",
+      "next": "Weiter",
+      "back": "Zurück",
+      "done": "Fertig",
+      "skip": "Überspringen",
+      "turn_off": "Keine Touren mehr anzeigen",
+      "progress": "{{current}} von {{total}}",
+      "setting_title": "Seiten-Touren",
+      "setting_text": "Beim ersten Öffnen einer Seite erklärt eine kurze Tour das Wichtigste. Über das ? oben auf jeder Seite startest du sie jederzeit neu.",
+      "setting_auto": "Beim ersten Öffnen zeigen",
+      "reset": "Alle wieder zeigen",
+      "reset_done": "Die Touren erscheinen wieder beim nächsten Öffnen jeder Seite.",
+      "dashboard": {
+        "pulse_title": "Dein Netz auf einen Blick",
+        "pulse_text": "Diese Zeile sagt dir sofort, ob alles läuft. Fällt ein Gerät auf, öffnet ein Klick darauf seine Details.",
+        "lines_title": "Deine Netze als Linien",
+        "lines_text": "Jede Linie ist ein Subnetz mit seinem Zustand. Klick auf eine Linie, dann siehst du unten nur noch ihre Geräte.",
+        "orbit_title": "Orbit-Netzplan",
+        "orbit_text": "Hier siehst du, was woran hängt: der Router in der Mitte, Switches und Access Points darum, die Geräte außen. Mit „Orbit bearbeiten“ ordnest du den Plan selbst an.",
+        "devices_title": "Deine Geräte",
+        "devices_text": "Geräte sind nach Gruppen sortiert. Ein Klick öffnet Details, Dienste und Verlauf. Mit / springst du in die Suche.",
+        "scan_title": "Neue Geräte finden",
+        "scan_text": "Ein Scan durchsucht deine Netze und nimmt neue Geräte auf. Soll er regelmäßig von selbst laufen, stellst du unter Einstellungen → Netzwerk-Scan ein Intervall ein.",
+        "scan_do": "Klick auf „Scan“, um es auszuprobieren."
+      },
+      "health": {
+        "score_title": "Gesamtzustand",
+        "score_text": "Der Score von 0 bis 100 fasst Erreichbarkeit, Latenz und Warnungen zusammen. Daneben siehst du, wie viele Geräte online sind.",
+        "period_title": "Zeitraum",
+        "period_text": "Bestimmt, über welche Zeit Uptime und Verlauf berechnet werden.",
+        "filter_title": "Nur das Wichtige",
+        "filter_text": "Filtere etwa auf „Kritisch / Offline“, wenn du schnell wissen willst, was gerade hakt.",
+        "list_title": "Details zu einem Gerät",
+        "list_text": "Jede Zeile zeigt Status, Uptime und Latenz. Die Glocke entscheidet, ob du bei einem Ausfall rund um die Uhr benachrichtigt wirst.",
+        "list_do": "Klick auf ein Gerät, um seinen Verlauf zu öffnen."
+      },
+      "network": {
+        "subnets_title": "Deine Subnetze",
+        "subnets_text": "Wechsle hier zwischen deinen Netzen oder füge mit „Subnetz hinzufügen“ ein neues hinzu.",
+        "usage_title": "Belegung",
+        "usage_text": "Wie viele Adressen belegt und frei sind, aufgeteilt nach Geräten, gefundenen Hosts und Reservierungen.",
+        "areas_title": "Bereiche",
+        "areas_text": "Teile das Netz in Bereiche wie DHCP, Server oder IoT. Sie erscheinen farbig über den Kacheln.",
+        "tiles_title": "Eine Kachel pro Adresse",
+        "tiles_text": "Belegte Adressen sind farbig, freie leer. Über eine Kachel reservierst du die Adresse, überwachst einen Host oder nimmst ihn als Gerät auf.",
+        "tiles_do": "Klick auf eine farbige Kachel."
+      },
+      "agents": {
+        "empty_title": "Noch keine Agents",
+        "empty_text": "Ein Agent liefert CPU, RAM, Updates und Neustart-Hinweise eines Rechners. Du installierst ihn in den Details eines Geräts auf der Übersicht, im Tab „Agent“.",
+        "stats_title": "Alle Agents zusammen",
+        "stats_text": "Wie viele Agents verbunden sind und wie stark die Rechner im Schnitt ausgelastet sind.",
+        "list_title": "Ein Agent pro Zeile",
+        "list_text": "Badges zeigen ausstehende Updates, Patches oder einen nötigen Neustart. Ein Klick klappt Details und Verlauf auf.",
+        "analytics_title": "Gesamtauswertung",
+        "analytics_text": "Vergleicht die Auslastung aller Agents über die Zeit."
+      },
+      "ssh": {
+        "sections_title": "Terminal, Schlüssel, Known Hosts",
+        "sections_text": "Hier wechselst du zwischen den offenen Terminals, deinen SSH-Schlüsseln und den gespeicherten Host-Fingerprints.",
+        "targets_title": "Verbinden",
+        "targets_text": "Wähle ein gespeichertes Profil oder ein Gerät aus deinem Netz. Jede Verbindung öffnet sich als eigener Tab und läuft weiter, wenn du die Seite wechselst.",
+        "keys_title": "Mit Schlüssel statt Passwort",
+        "keys_text": "Am sichersten meldest du dich mit einem SSH-Schlüssel an. Den legst du einmal an und nutzt ihn für alle Profile.",
+        "keys_do": "Klick auf „Schlüssel“, um deine Schlüssel zu sehen."
+      },
+      "logs": {
+        "tabs_title": "Live-Log und Audit",
+        "tabs_text": "Das Live-Log zeigt, was der Server gerade tut. Im Audit steht, wer wann was geändert hat.",
+        "level_title": "Nach Wichtigkeit filtern",
+        "level_text": "Zeig nur Warnungen oder Fehler. Die Zahl verrät, wie viele gerade aufgelaufen sind.",
+        "pause_title": "Anhalten",
+        "pause_text": "Hält die Anzeige an, damit du in Ruhe lesen kannst. Kopieren nimmt alle sichtbaren Zeilen mit."
+      }
     }
   }
 }

@@ -23,6 +23,7 @@ import { t } from '@/i18n';
 import ResilienceCard from '@/components/health/ResilienceCard.vue';
 import { queryCodecs, useQueryState } from '@/composables/useQueryState';
 import { useSlashFocus } from '@/composables/useSlashFocus';
+import { usePageTour } from '@/composables/usePageTour';
 
 /** Health & availability (port of React HealthView): network score, per-device SLA table, incidents. */
 type Period = '24h' | '7d' | '30d';
@@ -34,6 +35,7 @@ const data = ref<HealthOverviewResponse | null>(null);
 const loading = ref(true);
 const refreshing = ref(false);
 const error = ref<string | null>(null);
+usePageTour('health', () => !!data.value);
 // Period, filter, search and sort live in the URL, so Back, a reload and a shared link keep the view
 const period = useQueryState<Period>('period', '24h', queryCodecs.oneOf(['24h', '7d', '30d'] as const));
 const search = useQueryState('q', '', queryCodecs.string);
@@ -140,8 +142,8 @@ const sortOptions = computed(() => [
 
 <template>
   <div class="mx-auto max-w-[1800px] space-y-5 px-4 py-5 md:px-8 md:py-7">
-    <PageHeader :title="t('health_page.title')" :description="t('health_page.subtitle')">
-      <div class="flex rounded-md border border-line bg-sunken p-0.5" role="group" :aria-label="t('gv.health.period')">
+    <PageHeader tour="health" :title="t('health_page.title')" :description="t('health_page.subtitle')">
+      <div data-tour="health-period" class="flex rounded-md border border-line bg-sunken p-0.5" role="group" :aria-label="t('gv.health.period')">
         <button
           v-for="p in periods"
           :key="p"
@@ -159,7 +161,7 @@ const sortOptions = computed(() => [
       </Button>
     </PageHeader>
 
-    <div class="gl-card flex flex-wrap items-center gap-x-5 gap-y-2.5 px-4 py-3" :aria-label="t('health_page.network_health_score')">
+    <div data-tour="health-score" class="gl-card flex flex-wrap items-center gap-x-5 gap-y-2.5 px-4 py-3" :aria-label="t('health_page.network_health_score')">
       <div class="flex items-baseline gap-2">
         <span class="text-xs font-semibold text-fg-subtle">{{ t('health_page.network_health_score') }}</span>
         <span class="font-mono text-hero tabular" :class="scoreText(kpis?.network_health_score ?? 100)">{{ kpis?.network_health_score ?? '–' }}</span>
@@ -199,7 +201,7 @@ const sortOptions = computed(() => [
         <input ref="searchInputRef" v-model="search" type="search" :placeholder="t('health_page.search_placeholder')" class="h-9 w-full rounded-md border border-field-line bg-surface pr-3 pl-9 max-md:h-11 text-sm text-fg placeholder:text-fg-subtle hover:border-fg-subtle focus:border-accent focus:outline-none" />
       </label>
       <!-- Wraps on phones: scrolled sideways, "Critical / Offline" sat out of view with no hint it was there -->
-      <div class="flex max-w-full flex-wrap rounded-md border border-line bg-sunken p-0.5" role="group" :aria-label="t('gv.health.filter')">
+      <div data-tour="health-filter" class="flex max-w-full flex-wrap rounded-md border border-line bg-sunken p-0.5" role="group" :aria-label="t('gv.health.filter')">
         <button
           v-for="f in filters"
           :key="f"
@@ -239,7 +241,11 @@ const sortOptions = computed(() => [
             </tr>
           </thead>
           <tbody class="divide-y divide-line">
-            <tr v-for="d in rows" :key="d.id" class="group cursor-pointer transition-colors hover:bg-hover" :class="selected?.id === d.id && sheetOpen && 'bg-raised'" @click="select(d)">
+            <tr
+              v-for="(d, i) in rows"
+              :key="d.id"
+              :data-tour="i === 0 ? 'health-table' : undefined"
+              class="group cursor-pointer transition-colors hover:bg-hover" :class="selected?.id === d.id && sheetOpen && 'bg-raised'" @click="select(d)">
               <td class="px-5 py-3">
                 <div class="flex items-center gap-2">
                   <button type="button" class="min-w-0 truncate text-left text-sm font-semibold text-fg group-hover:text-accent-text" @click.stop="select(d)">{{ d.display_name }}</button>
@@ -298,7 +304,7 @@ const sortOptions = computed(() => [
       </div>
 
       <ul class="grid gap-2.5 lg:grid-cols-2 xl:hidden">
-        <li v-for="d in rows" :key="d.id">
+        <li v-for="(d, i) in rows" :key="d.id" :data-tour="i === 0 ? 'health-cards' : undefined">
           <button type="button" class="gl-card h-full w-full space-y-3 p-4 text-left" @click="select(d)">
             <div class="flex items-start gap-3">
               <div class="min-w-0 flex-1">
