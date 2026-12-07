@@ -27,9 +27,11 @@ also works from a phone without the key ever being on that phone.
    stores secrets, and only in the dedicated tables `ssh_keys` and `ssh_profiles`. One exception (decision 9): agent
    deploy and removal may log in with a saved *key* connection of the device. Patching still takes typed-in credentials
    only.
-2. **Encryption at rest** (`app/services/secret_vault.py`): Fernet (AES-128-CBC + HMAC-SHA256) from `cryptography`,
-   already a paramiko dependency. The key comes from `GRAVITYLAN_VAULT_KEY`, otherwise from `<data_dir>/ssh_vault.key`,
-   generated on first use with mode 0600.
+2. **Encryption at rest** (`app/services/secret_vault.py`): AES-256-GCM from `cryptography`, already a paramiko
+   dependency, with a fresh 96-bit nonce per value. The key comes from `GRAVITYLAN_VAULT_KEY`, otherwise from
+   `<data_dir>/ssh_vault.key`, generated on first use with mode 0600; both hold a Fernet-format key (32 random bytes),
+   and HKDF-SHA256 derives the AES-256 key from it. Until 0.9 values were Fernet (AES-128-CBC + HMAC-SHA256); those
+   still decrypt and are re-encrypted by a startup migration.
 3. **Secrets never leave the backend**: the API returns key name, type, fingerprint and public key only; private keys,
    passphrases and passwords are write-only. 422 responses cannot echo them (secret fields have no Pydantic constraints and
    every request field has a default).
