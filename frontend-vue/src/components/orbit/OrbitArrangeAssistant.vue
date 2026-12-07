@@ -173,10 +173,10 @@ const tabs = computed(() => [
             </label>
           </div>
           <p class="pb-2 text-xs text-fg-subtle">{{ t('gv.arrange.clients_hint') }}</p>
-          <ul class="max-h-[44dvh] divide-y divide-line overflow-y-auto" data-test="arrange-clients">
+          <ul class="max-h-[44dvh] divide-y divide-line overflow-y-auto px-1" data-test="arrange-clients">
             <li v-for="b in clientRows" :key="b.id">
               <label class="flex cursor-pointer items-center gap-3 py-1.5">
-                <input type="checkbox" :checked="picked.has(b.id)" @change="togglePick(b.id)" />
+                <input type="checkbox" class="shrink-0" :checked="picked.has(b.id)" @change="togglePick(b.id)" />
                 <span class="min-w-0 flex-1 truncate text-sm">
                   {{ deviceLabel(b.device) }} <span class="font-mono text-xs text-fg-subtle">{{ b.device.ip }}</span>
                 </span>
