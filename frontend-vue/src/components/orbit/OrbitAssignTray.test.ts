@@ -48,4 +48,12 @@ describe('OrbitAssignTray', () => {
     await wrapper.get('[data-test="orbit-tray-toggle"]').trigger('click');
     expect(wrapper.emitted('update:open')?.[0]).toEqual([false]);
   });
+
+  it('keeps an active search field when the list shrinks below the threshold', async () => {
+    const many = resolveOrbitSystem([...devices, ...[5, 6, 7, 8, 9].map((id) => dev(id))], links, new Set([1]));
+    const wrapper = mountTray(unassignedBodies(many));
+    await wrapper.get('[data-test="orbit-tray-search"]').setValue('Dev-3');
+    await wrapper.setProps({ bodies: unassignedBodies(bodies) });
+    expect(wrapper.find('[data-test="orbit-tray-search"]').exists()).toBe(true);
+  });
 });
