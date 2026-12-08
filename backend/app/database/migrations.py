@@ -442,6 +442,7 @@ def _repair_steps() -> list[tuple]:
         (_deduplicate_generic_port_services, "deduplicating generic port services"),
         (_repair_infra_alert_offline, "repairing infrastructure alert_offline flags"),
         (_pin_line_colours_to_reordered_palette, "keeping network colours across the palette reorder"),
+        (_reencrypt_vault_secrets, "re-encrypting stored secrets with AES-256-GCM"),
     ]
 
 
@@ -474,6 +475,52 @@ async def _hash_master_token(db: AsyncSession) -> None:
     row.value = hash_master_token(row.value)
     await db.commit()
     logger.info("Migration: Master token is now stored as a hash")
+
+
+def _vault_columns() -> list[tuple]:
+    """Every (model, column name) that holds a value of the secret vault."""
+    from app.models.proxmox import ProxmoxIntegration
+    from app.models.router_import import RouterImportSource
+    from app.models.ssh import SshKey, SshProfile
+    from app.models.webhook import WebhookSubscription
+
+    return [
+        (SshKey, "encrypted_private_key"),
+        (SshKey, "encrypted_passphrase"),
+        (SshProfile, "encrypted_password"),
+        (ProxmoxIntegration, "encrypted_secret"),
+        (RouterImportSource, "encrypted_secrets"),
+        (WebhookSubscription, "encrypted_token"),
+    ]
+
+
+async def _reencrypt_vault_secrets(db: AsyncSession) -> None:
+    """Move stored secrets from Fernet (AES-128) to AES-256-GCM.
+
+    A value that does not decrypt (vault key replaced) stays as it is, so nothing gets lost and the
+    error the user already sees on use stays the same. Values that are done keep their new form, the
+    rest is tried again on the next start.
+    """
+    from app.services.secret_vault import VaultError, vault
+
+    changed = failed = 0
+    for model, column in _vault_columns():
+        for row in (await db.execute(select(model))).scalars():
+            value = getattr(row, column)
+            if not vault.is_legacy(value):
+                continue
+            try:
+                setattr(row, column, vault.reencrypt(value))
+                changed += 1
+            except VaultError:
+                failed += 1
+    if changed:
+        await db.commit()
+        logger.info(f"Migration: {changed} stored secret(s) re-encrypted with AES-256-GCM")
+    if failed:
+        logger.warning(
+            f"Migration: {failed} stored secret(s) could not be decrypted with the current vault key and stay as they are"
+        )
 
 
 async def _drop_outbox_token_copies(db: AsyncSession):

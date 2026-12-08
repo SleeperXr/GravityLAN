@@ -24,7 +24,7 @@ This document details the threat modeling, potential attack vectors, security co
 *   **Attack Vector**: An unauthorized user with access to the host server, Docker host permissions, or a backup reads files from `/app/data` (`gravitylan.db`, `telemetry.db`, and by default `ssh_vault.key`).
 *   **Mitigation**:
     *   The admin password (Argon2) as well as the master token, API tokens, and agent tokens (SHA-256) are stored only as hashes, so a leaked copy of `gravitylan.db` alone does not yield working login or API tokens.
-    *   Stored SSH keys/passwords and integration secrets (Proxmox, router import) are encrypted with Fernet (`GRAVITYLAN_VAULT_KEY`, falling back to `<data_dir>/ssh_vault.key`).
+    *   Stored SSH keys/passwords and integration secrets (Proxmox, router import) are encrypted with AES-256-GCM (`GRAVITYLAN_VAULT_KEY`, falling back to `<data_dir>/ssh_vault.key`).
 *   **Trade-off**: A Docker volume or bind mount (`/app/data`) is **not** a security boundary against host root, members of the `docker` group, or anyone who can read a full appdata backup. Because `ssh_vault.key` sits in `/app/data` by default, a copy of the entire data directory contains both the encrypted database entries and the key to decrypt them. To separate database copies from decryption keys, configure `GRAVITYLAN_VAULT_KEY` outside the data backup and remove `ssh_vault.key` from `/app/data` (see [SECURITY.md](../SECURITY.md)). Device inventories and telemetry in `gravitylan.db` / `telemetry.db` are not encrypted on disk.
 
 ---
