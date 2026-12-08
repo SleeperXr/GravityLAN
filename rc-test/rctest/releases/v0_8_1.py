@@ -111,6 +111,36 @@ def conflict_service_outage(ctx: Context) -> None:
               f"service: {service}")
 
 
+def conflict_presence_in_scans(ctx: Context) -> None:
+    """The other box goes quiet: planner and dashboard scans keep the conflicting device's presence frozen."""
+    rec = ctx.rec
+    device_id = ctx.state.get("conflict_device_id")
+    if not device_id:
+        rec.fail("needs the conflict of the previous check")
+        return
+    c = ctx.client("upgrade")
+    before = c.get(f"/api/devices/{device_id}")
+    threshold = c.get("/api/settings").get("scanner.offline_threshold") or "3"
+    c.post("/api/settings", {"scanner.offline_threshold": "1"})
+    ctx.lab.stop("dev-conflict-b")
+    rec.ok(f"nothing answers at {IP['dev-conflict']} any more (offline threshold set to 1 for this check)")
+    try:
+        c.start_scan([SUBNET])
+        after = c.get(f"/api/devices/{device_id}")
+        rec.check(after.get("is_online") == before.get("is_online") and after.get("presence_frozen"),
+                  "a planner scan that misses the device keeps its presence (status unconfirmed, last known state)",
+                  f"is_online {before.get('is_online')} -> {after.get('is_online')}, presence_frozen {after.get('presence_frozen')}")
+        c.post("/api/scanner/start-dashboard", {"subnets": [SUBNET]})
+        c.wait_scan()
+        after = c.get(f"/api/devices/{device_id}")
+        rec.check(after.get("is_online") == before.get("is_online") and after.get("presence_frozen"),
+                  "a dashboard scan that misses the device keeps its presence too",
+                  f"is_online {before.get('is_online')} -> {after.get('is_online')}, presence_frozen {after.get('presence_frozen')}")
+    finally:
+        c.post("/api/settings", {"scanner.offline_threshold": str(threshold)})
+        ctx.lab.up("dev-conflict-b")
+
+
 def cross_origin_writes(ctx: Context) -> None:
     rec = ctx.rec
     c = ctx.client("upgrade")
@@ -297,6 +327,7 @@ CHANGES = [
     Change("Link type **Virtual**", orbit_virtual_links),
     Change("A device with an open MAC conflict, whose presence is not probed", covered="checked with device.mac_conflict above (presence_frozen)"),
     Change("Security documentation aligned", covered="documentation only"),
+    Change("A device with an open MAC conflict could still be marked online or offline", conflict_presence_in_scans),
     Change("A service outage on a device with an open MAC conflict", conflict_service_outage),
     Change("Staging files on the target host during an agent deploy", deploy_staging),
     Change("A page on another service of the same host", cross_origin_writes),
