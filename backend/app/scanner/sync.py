@@ -21,7 +21,7 @@ from app.services.cache_service import discovery_cache, dashboard_cache, topolog
 from app.services.mac_observations import (
     ReportedPairs,
     clear_observations,
-    clear_open_observations,
+    close_conflicts_on_clean_sighting,
     collect_usable_macs_by_ip,
     macs_differ,
     open_conflict_device_ids,
@@ -116,10 +116,15 @@ class ScanHit:
     hostname: str | None = None
     vendor: str | None = None
     ports: list[int] | None = None
+    # arping heard only this MAC at this address (scanner/l2_duplicates), not just the ARP table
+    l2_verified: bool = False
 
     @classmethod
     def from_host(cls, host: dict) -> "ScanHit":
-        return cls(host.get("ip"), host.get("mac"), host.get("hostname"), host.get("vendor"), host.get("ports"))
+        return cls(
+            host.get("ip"), host.get("mac"), host.get("hostname"), host.get("vendor"), host.get("ports"),
+            bool(host.get("l2_verified")),
+        )
 
     @property
     def is_valid_mac(self) -> bool:
@@ -627,8 +632,11 @@ async def _update_dashboard_device(db, dev, disc, hit: ScanHit, match_type: str 
         # treat the pass as ambiguous regardless of entry order (no confirmation, no auto-recovery).
         return
     if match_type == "exact":
-        # Clean matching L2 sighting at the unchanged IP resolves open conflicts automatically.
-        await clear_open_observations(db, dev.id)
+        # A clean sighting of the documented MAC closes the conflicts it proves gone; while one stays
+        # open (the other box may still answer, the ARP table shows only one MAC) presence stays frozen
+        _, still_open = await close_conflicts_on_clean_sighting(db, dev.id, verified=hit.l2_verified)
+        if still_open:
+            return
     _refresh_device(dev, disc, hit)
     if dev.ip != hit.ip:
         await _move_device_to_scanned_ip(db, dev, hit, match_type, ctx)

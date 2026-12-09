@@ -11,6 +11,7 @@ from app.models.network import Subnet
 from app.scanner.discovery import ScanCancelled, discover_hosts_simple
 from app.scanner.subnets import scan_target_ips
 from app.scanner.arp import resolve_mac_addresses
+from app.scanner.l2_duplicates import add_duplicate_answers
 from app.scanner.port_scanner import scan_ports
 from app.scanner.presence import (
     DEFAULT_OFFLINE_THRESHOLD,
@@ -68,6 +69,8 @@ async def _discover_subnet_hosts(subnet: str, cancel_event: asyncio.Event | None
         resolved = alive_hosts  # stopped: keep what was found, no more ARP/ping probes
     else:
         resolved = await resolve_mac_addresses(alive_hosts)
+        # Every box that answers at a monitored device's address, not just the one ARP kept
+        await add_duplicate_answers(resolved)
 
     if resolved:
         await sync_hosts_batch(resolved, is_planner_scan=False, should_invalidate_cache=False)
@@ -318,7 +321,11 @@ async def run_dashboard_scan(subnets: list[str], progress_callback=None, cancel_
         _stopped(f"after discovery of {len(all_resolved_hosts)} hosts; health phase skipped")
 
     # Map for quick lookup (and all observed usable MACs per IP for conflict detection)
-    alive_map = {h["ip"]: h for h in all_resolved_hosts}
+    # The first entry of an address is the one ARP/nmap reported; further ones are other boxes
+    # that answer there too (l2_duplicates) and only count for the conflict check
+    alive_map: dict[str, dict] = {}
+    for h in all_resolved_hosts:
+        alive_map.setdefault(h["ip"], h)
     macs_by_ip = collect_usable_macs_by_ip(all_resolved_hosts)
 
     # 2. Deep Health & Service Phase (judged against a complete discovery)

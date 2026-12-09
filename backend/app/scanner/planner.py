@@ -14,6 +14,7 @@ from app.scanner.discovery import ScanCancelled, discover_hosts_simple
 from app.scanner.subnets import scan_target_ips
 from app.scanner.arp import resolve_mac_addresses, get_local_arp_table, get_linux_stale_ips
 from app.scanner.hostname import is_ip_like, resolve_hostnames
+from app.scanner.l2_duplicates import add_duplicate_answers
 from app.scanner.presence import (
     DEFAULT_OFFLINE_THRESHOLD,
     get_offline_threshold,
@@ -270,6 +271,8 @@ async def _scan_and_resolve_subnet(
     except ValueError:
         subnet_target_ips = None
     resolved_hosts = await resolve_mac_addresses(alive_hosts, all_target_ips=subnet_target_ips)
+    # 2a. Every box that answers at a monitored device's address, not just the one ARP kept
+    await add_duplicate_answers(resolved_hosts)
 
     # 2b. Names nmap's reverse DNS missed: NetBIOS, mDNS, OS resolver, ping -a
     nameless = [h for h in resolved_hosts if is_ip_like(h.get("hostname"))]
@@ -376,8 +379,10 @@ async def run_planner_scan(
             for ip, macs in collect_usable_macs_by_ip(resolved_hosts).items():
                 alive_macs_by_ip.setdefault(ip, set()).update(macs)
             for h in resolved_hosts:
+                # A second box at one address (l2_duplicates) is one more entry, not one more host
+                if h["ip"] not in all_alive_ips:
+                    total_found += 1
                 all_alive_ips.add(h["ip"])
-                total_found += 1
 
             if progress_callback:
                 await progress_callback("EVENT:RELOAD_DEVICES")
