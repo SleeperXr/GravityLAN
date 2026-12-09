@@ -14,7 +14,7 @@ Covers:
 """
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -88,6 +88,18 @@ async def _obs(db, device_id: int | None = None):
         stmt = stmt.where(DeviceMacObservation.device_id == device_id)
     rows = (await db.execute(stmt)).scalars().all()
     return [(r.device_id, r.observed_mac, r.state) for r in rows]
+
+
+async def _age_open_conflicts(db, device_id: int, hours: int = 25):
+    """Let the foreign MACs of ``device_id`` go unheard for ``hours`` (past CONFLICT_QUIET_PERIOD)."""
+    rows = (await db.execute(
+        select(DeviceMacObservation).where(
+            DeviceMacObservation.device_id == device_id, DeviceMacObservation.state == "open",
+        )
+    )).scalars().all()
+    for row in rows:
+        row.last_seen = datetime.now(UTC) - timedelta(hours=hours)
+    await db.commit()
 
 
 async def _history_statuses(db, device_id: int):
@@ -287,7 +299,9 @@ async def test_automatic_recovery_when_documented_mac_returns_via_scan_or_relay(
     await relay(("192.168.110.80", MAC_B))
     assert await _obs(db, nas.id) == [(nas.id, MAC_B, "open"), (nas.id, MAC_C, "dismissed")]
 
-    # Clean matching L2 sighting (MAC_A) via scan resolves open MAC_B, keeps dismissed MAC_C, wakes NAS
+    # Clean matching L2 sighting (MAC_A) via scan, once MAC_B went quiet, resolves open MAC_B,
+    # keeps dismissed MAC_C, wakes NAS
+    await _age_open_conflicts(db, nas.id)
     await scan({"ip": "192.168.110.80", "mac": MAC_A})
     await db.refresh(nas)
     assert (nas.is_online, nas.missed_scans) == (True, 0)
@@ -300,6 +314,7 @@ async def test_automatic_recovery_when_documented_mac_returns_via_scan_or_relay(
     await relay(("192.168.110.80", MAC_B))
     assert (nas.is_online, await _obs(db, nas.id)) == (False, [(nas.id, MAC_B, "open"), (nas.id, MAC_C, "dismissed")])
 
+    await _age_open_conflicts(db, nas.id)
     await relay(("192.168.110.80", MAC_A))
     await db.refresh(nas)
     assert (nas.is_online, nas.missed_scans) == (True, 0)
@@ -375,7 +390,8 @@ async def test_relay_commits_conflict_clearing_even_when_device_is_already_onlin
     await relay(("192.168.110.95", MAC_B))
     assert await _obs(db, srv.id) == [(srv.id, MAC_B, "open")]
 
-    # Clean matching MAC_A: no device field changes, only the open conflict is cleared
+    # Clean matching MAC_A after MAC_B went quiet: no device field changes, only the conflict is cleared
+    await _age_open_conflicts(db, srv.id)
     updated = await relay(("192.168.110.95", MAC_A))
     assert updated == 1
 
@@ -558,3 +574,53 @@ async def test_webhook_events_wait_for_the_outer_commit_and_survive_a_savepoint_
         await db.commit()
         await asyncio.sleep(0)
     assert [c.kwargs["event_type"] for c in hook.await_args_list] == ["device.mac_conflict"]
+
+
+# --- Two boxes that both keep answering at one address ---------------------------------------------
+
+@pytest.mark.asyncio
+async def test_two_live_boxes_conflict_survives_scans_that_see_only_the_documented_mac(db, relay, scan):
+    """A VM migrated 1:1 while the old one still runs: arping adds the second MAC once, then the ARP
+    table shows only the documented one again. That must neither close the conflict nor confirm
+    the device; only a verified sighting (arping heard just the documented MAC) closes it at once.
+    """
+    vm = Device(ip="192.168.110.3", mac=MAC_A, display_name="fedo", is_online=True, missed_scans=0)
+    db.add(vm)
+    await db.commit()
+
+    # The scan's own entry plus the one arping added (l2_duplicates)
+    await scan({"ip": "192.168.110.3", "mac": MAC_A}, {"ip": "192.168.110.3", "mac": MAC_B})
+    assert await _obs(db, vm.id) == [(vm.id, MAC_B, "open")]
+    assert "mac_conflict" in await _history_statuses(db, vm.id)
+
+    vm.is_online = False
+    vm.missed_scans = 2
+    await db.commit()
+
+    # Later passes see only MAC_A (scan and agent ARP table): the conflict stays, presence stays frozen
+    await scan({"ip": "192.168.110.3", "mac": MAC_A})
+    await relay(("192.168.110.3", MAC_A))
+    await db.refresh(vm)
+    assert await _obs(db, vm.id) == [(vm.id, MAC_B, "open")]
+    assert (vm.is_online, vm.missed_scans) == (False, 2)
+
+    # arping hears only MAC_A: the other box is gone, the conflict closes and the device answers again
+    await scan({"ip": "192.168.110.3", "mac": MAC_A, "l2_verified": True})
+    await db.refresh(vm)
+    assert await _obs(db, vm.id) == []
+    assert (vm.is_online, vm.missed_scans) == (True, 0)
+
+
+@pytest.mark.asyncio
+async def test_conflict_reported_once_while_both_boxes_keep_answering(db, scan):
+    """Every scan that hears both boxes moves last_seen of the one open conflict, no second report."""
+    vm = Device(ip="192.168.110.4", mac=MAC_A, display_name="fedo", is_online=True)
+    db.add(vm)
+    await db.commit()
+
+    for _ in range(3):
+        await scan({"ip": "192.168.110.4", "mac": MAC_A}, {"ip": "192.168.110.4", "mac": MAC_B})
+        await scan({"ip": "192.168.110.4", "mac": MAC_A})
+
+    assert await _obs(db, vm.id) == [(vm.id, MAC_B, "open")]
+    assert (await _history_statuses(db, vm.id)).count("mac_conflict") == 1

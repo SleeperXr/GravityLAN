@@ -23,6 +23,7 @@ IP = {
     "dev-web": "10.231.77.30",
     "dev-nas": "10.231.77.31",
     "dev-conflict": "10.231.77.40",
+    "dev-twin": "10.231.77.42",
     "webhook": "10.231.77.50",
 }
 MAC = {
@@ -31,6 +32,8 @@ MAC = {
     "dev-nas": "02:42:ac:1f:4d:1f",
     "dev-conflict-a": "02:42:ac:1f:4d:28",
     "dev-conflict-b": "02:42:ac:1f:4d:29",
+    "dev-twin-a": "02:42:ac:1f:4d:2a",
+    "dev-twin-b": "02:42:ac:1f:4d:2b",
     "webhook": "02:42:ac:1f:4d:32",
 }
 # Devices every scan of the lab must find (service -> address)

@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.exc import IntegrityError
@@ -27,6 +27,11 @@ _MAC_FORMAT = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 
 OPEN = "open"
 DISMISSED = "dismissed"
+
+# How long a foreign MAC must stay unheard before an unverified sighting of the documented MAC
+# closes its conflict. Longer than any sensible scan interval, so two boxes that both keep
+# answering do not open, close and announce the same conflict again with every scan.
+CONFLICT_QUIET_PERIOD = timedelta(hours=24)
 
 
 class MacChangeError(ValueError):
@@ -94,6 +99,39 @@ async def clear_open_observations(db: AsyncSession, device_id: int | None) -> in
         )
     )
     return res.rowcount or 0
+
+
+async def close_conflicts_on_clean_sighting(
+    db: AsyncSession, device_id: int | None, *, verified: bool, now: datetime | None = None,
+) -> tuple[int, bool]:
+    """The documented MAC answered at the device's address: close what that proves; (closed, still open).
+
+    ``verified`` means an ARP probe heard only the documented MAC (scanner/l2_duplicates): the other
+    box is gone, every open conflict closes. An ARP table entry or a scan hit alone keeps one MAC
+    per address, so it shows the documented box also while the other still answers; it closes only
+    conflicts whose foreign MAC was not seen for CONFLICT_QUIET_PERIOD. Does NOT commit.
+    """
+    if device_id is None:
+        return 0, False
+    if verified:
+        return await clear_open_observations(db, device_id), False
+    rows = (await db.execute(
+        select(DeviceMacObservation).where(
+            DeviceMacObservation.device_id == device_id, DeviceMacObservation.state == OPEN,
+        )
+    )).scalars().all()
+    if not rows:
+        return 0, False
+    cutoff = (now or datetime.now(UTC)) - CONFLICT_QUIET_PERIOD
+    closed = 0
+    for row in rows:
+        seen = row.last_seen or row.first_seen
+        if seen is not None and seen.tzinfo is None:
+            seen = seen.replace(tzinfo=UTC)
+        if seen is None or seen < cutoff:
+            await db.delete(row)
+            closed += 1
+    return closed, closed < len(rows)
 
 
 async def open_conflict_device_ids(db: AsyncSession, device_ids: Iterable[int]) -> set[int]:

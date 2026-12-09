@@ -41,8 +41,9 @@ graph TD
 #### B. Absolute Minimal Runtime Dependencies
 The final stage installs only essential binaries and system libraries specifically required for network mapping and name resolution, fully isolated from development compilers:
 * **`nmap`**: The core asynchronous network scanning engine.
-* **`libcap2-bin`**: Used to apply granular Linux capabilities specifically to the `nmap` executable.
+* **`libcap2-bin`**: Used to apply granular Linux capabilities specifically to the `nmap` and `arping` executables.
 * **`iputils-ping`**: Backing utility for ping-based connectivity tests.
+* **`iputils-arping`**: Asks a monitored device's address with ARP and hears every box that answers, so two devices on one IP are reported as a MAC conflict (the ARP table keeps only one of them).
 * **`avahi-utils`**: Required for `avahi-resolve` to perform local mDNS (multicast DNS) hostname discovery fallback.
 * **`iproute2`**: For interface and gateway mapping.
 * **`dnsutils`**: Backing utility for `dig` to run reverse DNS fallback resolutions (PTR queries).
@@ -83,6 +84,10 @@ To prevent container breakouts or host-level compromise, the following boundary 
    RUN setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap
    ```
    This allows the FastAPI backend to run as the non-root `gravitylan` user, but successfully spawns low-privileged `nmap` sub-processes that can perform high-speed ARP, ICMP, and TCP scans.
+   `arping` gets only `cap_net_raw`, enough to send its ARP requests:
+   ```dockerfile
+   RUN setcap cap_net_raw+ep "$(command -v arping)"
+   ```
 3. **Docker Compose Capabilities Assignment**:
    To ensure the container can leverage these capabilities, you must include them in your `docker-compose.yml`:
    ```yaml
@@ -103,5 +108,6 @@ While the container is highly optimized, certain architectural trade-offs must b
 | Package | Purpose | Risk | Alternative / Mitigation |
 | :--- | :--- | :--- | :--- |
 | **`nmap`** | Raw network scanning | Executable with `cap_net_raw` and `cap_net_admin` capabilities. | Privileges are strictly isolated using `setcap`. FastAPI input validation sanitizes all IP and subnet parameters to prevent command injection. |
+| **`arping`** | Hears every MAC that answers at a monitored address (IP conflicts) | Executable with `cap_net_raw`. | Only `cap_net_raw`; called with a fixed argument list and addresses taken from the device table, never from request input. |
 | **`avahi-utils` / `dnsutils`** | Hostname resolution fallbacks (`avahi-resolve`, `dig`) | Injects external system utility dependencies into the runtime. | Required to support homelab dynamic networks where standard reverse-DNS might fail. Standardized library implementations (like `dnspython`) are prioritized first, with shell commands acting only as fallback. |
 | **Debian Base Slim** | Standard Python runtime | Larger footprint than Alpine or Distroless. | Essential for compiled raw extensions (wheels) and Python-based native database and network libraries. Regularly rebuilt against active python tags to integrate upstream CVE fixes. |
