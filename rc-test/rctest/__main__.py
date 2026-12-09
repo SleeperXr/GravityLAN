@@ -118,15 +118,20 @@ def main(argv: list[str] | None = None) -> int:
         version = f"{version}+main"
     else:
         default_old = previous_release(changelog, version)
+    # VERSION has no RC suffix (0.8.1 for every 0.8.1-rc.N), so the RC comes from the image tag
+    release_name = version
+    image_tag = args.image.rsplit("/", 1)[-1].partition(":")[2]
+    if section is None and re.fullmatch(rf"{re.escape(version)}-rc\.\d+", image_tag):
+        release_name = image_tag
     old_image = args.old_image or f"sleeperxr/gravitylan:{default_old}"
     lab.pull(old_image)
     ctx = Context(lab=lab, rec=rec, repo=args.repo, out=out, image=args.image, old_image=old_image,
-                  version=version, old_version=image_file(lab, old_image, "/app/VERSION"),
+                  version=version, release=release_name, old_version=image_file(lab, old_image, "/app/VERSION"),
                   agent_version=agent_version_of(lab, args.image), old_agent_version=agent_version_of(lab, old_image),
                   real_data=args.real_data)
     ctx.browser = not args.no_browser and browser.available()
     lab.env.update({"GL_OLD_IMAGE": old_image, "RC_ROOT_PASSWORD": ctx.root_password})
-    print(f"  under test: {args.image} ({ctx.version}, agent {ctx.agent_version})")
+    print(f"  under test: {args.image} ({ctx.release or ctx.version}, agent {ctx.agent_version})")
     print(f"  previous:   {old_image} ({ctx.old_version}, agent {ctx.old_agent_version})")
     if not ctx.browser:
         print("  browser:    off (Playwright missing or --no-browser)")
