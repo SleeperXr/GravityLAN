@@ -437,14 +437,15 @@ def tag_and_commit(ctx: Context) -> None:
     if "+" in ctx.version:
         rec.manual("a local build of main is not a release: run this line against the published RC image")
         return
-    base = ctx.version.split("-", 1)[0]
+    release_name = ctx.release or ctx.version
+    base = release_name.split("-", 1)[0]
     tags = _tags(ctx.repo, ctx.out.parent)
     if not tags:
         rec.manual("no tags found (run.ps1/run.sh list them with git; is git on the PATH?), check by hand")
         return
     rcs = sorted((t for t in tags if t.startswith(f"v{base}-rc.")), key=lambda t: int(t.rsplit(".", 1)[1]))
-    if "-rc." in ctx.version:
-        tag = f"v{ctx.version}"
+    if "-rc." in release_name:
+        tag = f"v{release_name}"
         if tag not in tags and not ctx.image.startswith("sleeperxr/"):
             rec.manual(f"{ctx.image} is a local build without tag {tag}: test the published RC image for this line")
             return
@@ -458,7 +459,7 @@ def tag_and_commit(ctx: Context) -> None:
             rec.manual(f"{final} is not tagged yet: when it is, it must point at {rcs[-1] if rcs else 'the last RC'} "
                        f"({tags.get(rcs[-1], '?')[:10] if rcs else '?'}); run rc-test again then")
         return
-    final = f"v{ctx.version}"
+    final = f"v{release_name}"
     rec.check(final in tags, f"tag {final} exists")
     if rcs and final in tags:
         rec.check(tags[final] == tags[rcs[-1]], f"{final} ({tags[final][:10]}) points at the commit of {rcs[-1]} ({tags[rcs[-1]][:10]})")
