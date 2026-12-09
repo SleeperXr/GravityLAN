@@ -36,7 +36,7 @@ Most runtime options live in the database and are configured in the setup wizard
 
 ### Data Directory Permissions & Docker Networking
 
-**Data directory permissions:** When started as root (the default), [`scripts/docker-entrypoint.sh`](../scripts/docker-entrypoint.sh) assigns `PUID` and `PGID` to the internal `gravitylan` user, hands ownership of `/app/data` (excluding nested sub-mounts) to that user, and drops privileges via `setpriv` before starting Uvicorn. Nmap retains only its file capabilities (`cap_net_raw`, `cap_net_admin`, `cap_net_bind_service`). If started with `--user`, the entrypoint makes no ownership changes and exits with an error if `/app/data` is not writable.
+**Data directory permissions:** When started as root (the default), [`scripts/docker-entrypoint.sh`](../scripts/docker-entrypoint.sh) assigns `PUID` and `PGID` to the internal `gravitylan` user, hands ownership of `/app/data` (excluding nested sub-mounts) to that user, and drops privileges via `setpriv` before starting Uvicorn. Nmap retains only its file capabilities (`cap_net_raw`, `cap_net_admin`, `cap_net_bind_service`), and `arping` only `cap_net_raw`. If started with `--user`, the entrypoint makes no ownership changes and exits with an error if `/app/data` is not writable.
 
 **Compose variants:**
 - [`docker-compose.yml`](../docker-compose.yml): Bridge networking on port `8000`. Simplest setup, but NAT prevents Layer-2 ARP/MAC discovery outside the bridge.
@@ -110,7 +110,7 @@ Die meisten Optionen liegen in der Datenbank und werden im Setup-Wizard oder unt
 
 ### Rechte im Datenordner & Docker-Netzwerkmodi
 
-**Rechte im Datenordner:** Startet der Container als `root` (Standard), weist [`scripts/docker-entrypoint.sh`](../scripts/docker-entrypoint.sh) dem internen Benutzer `gravitylan` die IDs aus `PUID` und `PGID` zu, übergibt ihm `/app/data` (ohne darunter gemountete Fremd-Volumes) und wechselt per `setpriv` zu diesem Benutzer. Nmap behält lediglich seine Datei-Capabilities (`cap_net_raw`, `cap_net_admin`, `cap_net_bind_service`). Bei Start mit `--user` ändert der Container keine Eigentümer und bricht mit einer klaren Meldung ab, falls `/app/data` nicht beschreibbar ist.
+**Rechte im Datenordner:** Startet der Container als `root` (Standard), weist [`scripts/docker-entrypoint.sh`](../scripts/docker-entrypoint.sh) dem internen Benutzer `gravitylan` die IDs aus `PUID` und `PGID` zu, übergibt ihm `/app/data` (ohne darunter gemountete Fremd-Volumes) und wechselt per `setpriv` zu diesem Benutzer. Nmap behält lediglich seine Datei-Capabilities (`cap_net_raw`, `cap_net_admin`, `cap_net_bind_service`), `arping` nur `cap_net_raw`. Bei Start mit `--user` ändert der Container keine Eigentümer und bricht mit einer klaren Meldung ab, falls `/app/data` nicht beschreibbar ist.
 
 **Compose-Varianten:**
 - [`docker-compose.yml`](../docker-compose.yml): Bridge-Netzwerk auf Port `8000` (einfachster Start, durch NAT aber keine Layer-2-MAC-Erkennung außerhalb der Bridge).

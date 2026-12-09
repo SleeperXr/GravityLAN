@@ -125,6 +125,26 @@ services:
     networks:
       lab: {ipv4_address: 10.231.77.40}
 
+  # Two boxes that answer at one address at the same time (a VM migrated 1:1 while the old one
+  # still runs): a has the address, b has its own and answers ARP for a's address too
+  dev-twin-a:
+    <<: *device
+    hostname: rc-twin
+    mac_address: "02:42:ac:1f:4d:2a"
+    environment: {DEVICE_NAME: rc-twin-a, DEVICE_PORTS: "80"}
+    networks:
+      lab: {ipv4_address: 10.231.77.42}
+
+  dev-twin-b:
+    <<: *device
+    hostname: rc-twin-b
+    mac_address: "02:42:ac:1f:4d:2b"
+    cap_add: [NET_ADMIN]
+    command: ["sh", "-c", "ip addr add 10.231.77.42/32 dev eth0 && exec python3 -u /device.py"]
+    environment: {DEVICE_NAME: rc-twin-b, DEVICE_PORTS: "80"}
+    networks:
+      lab: {ipv4_address: 10.231.77.43}
+
   # Records webhook deliveries; GET /events lists them
   webhook:
     <<: *device
