@@ -17,7 +17,7 @@ from app.models.network import Subnet
 from app.scanner.vendor import get_vendor
 from app.services.mac_observations import (
     ReportedPairs,
-    clear_open_observations,
+    close_conflicts_on_clean_sighting,
     collect_usable_macs_by_ip,
     is_usable_mac,
     macs_differ,
@@ -154,10 +154,17 @@ async def ingest_agent_arp_table(
                 # treat the pass as ambiguous (no online confirmation, no auto-recovery).
                 continue
             changed = False
-            if is_usable_mac(dev.mac) and await clear_open_observations(db, dev.id):
-                conflicts_seen = True
-                presence_changed = True
-                changed = True
+            if is_usable_mac(dev.mac):
+                # The agent's ARP table keeps one MAC per address: it shows the documented box also
+                # while another still answers, so it closes only conflicts that went quiet
+                closed, still_open = await close_conflicts_on_clean_sighting(db, dev.id, verified=False)
+                if closed:
+                    conflicts_seen = True
+                    presence_changed = True
+                    changed = True
+                if still_open:
+                    updated_count += int(changed)
+                    continue
             if not is_usable_mac(dev.mac):
                 dev.mac = raw_mac
                 changed = True

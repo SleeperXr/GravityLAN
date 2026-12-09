@@ -38,7 +38,7 @@ ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     nmap \
     libcap2-bin \
-    iputils-ping \
+    iputils-ping     iputils-arping \
     avahi-utils \
     iproute2 \
     dnsutils \
@@ -49,6 +49,8 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
 
 # Grant nmap capabilities so we don't need to run as root
 RUN setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap
+# arping hears every box that answers at one address (two devices on one IP), not just the first
+RUN setcap cap_net_raw+ep "$(command -v arping)"
 
 # Copy virtual environment from python-build stage
 COPY --from=python-build /opt/venv /opt/venv

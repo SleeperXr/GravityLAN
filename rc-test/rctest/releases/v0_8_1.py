@@ -90,6 +90,46 @@ def mac_conflict(ctx: Context) -> None:
     ctx.state["conflict_device_id"] = device["id"] if device else None
 
 
+def two_live_boxes(ctx: Context) -> None:
+    """Two boxes keep answering at one address: the conflict is reported, stays open, and closes when one goes."""
+    rec = ctx.rec
+    c = ctx.client("upgrade")
+    ip, mac_a, mac_b = IP["dev-twin"], MAC["dev-twin-a"], MAC["dev-twin-b"]
+    ctx.lab.up("dev-twin-a")
+    c.start_scan([SUBNET])
+    if not c.device_by_ip(ip):
+        c.request("POST", f"/api/devices/add-from-ip?ip={ip}")
+    device = c.device_by_ip(ip)
+    rec.check(bool(device) and (device.get("mac") or "").lower() == mac_a, f"device at {ip} is known with MAC {mac_a}",
+              f"device: {device}")
+    if not device:
+        return
+
+    ctx.lab.up("dev-twin-b")
+    rec.ok(f"a second box (MAC {mac_b}) answers at {ip} too, the first keeps running")
+    try:
+        c.start_scan([SUBNET])
+        conflicts = c.get("/api/devices/mac-conflicts")
+        hit = next((g for g in conflicts if (g.get("observed_mac") or "").lower() == mac_b), None)
+        rec.check(hit is not None, "the scan hears both and reports the MAC conflict", f"conflicts: {conflicts}")
+        c.start_scan([SUBNET])
+        time.sleep(15)  # a few passes of the ARP-only scan, which sees just one of them
+        device = c.device_by_ip(ip) or {}
+        rec.check(bool(device.get("presence_frozen")),
+                  "the conflict stays open over further scans while both still answer (Status unconfirmed)")
+    finally:
+        ctx.lab.rm("dev-twin-b")
+
+    c.start_scan([SUBNET])
+    device = c.device_by_ip(ip) or {}
+    conflicts = c.get("/api/devices/mac-conflicts")
+    gone = not any((g.get("observed_mac") or "").lower() == mac_b for g in conflicts)
+    rec.check(gone and not device.get("presence_frozen"),
+              "once the second box is gone, the next scan closes the conflict by itself",
+              f"presence_frozen {device.get('presence_frozen')}, conflicts: {conflicts}")
+    ctx.lab.rm("dev-twin-a")
+
+
 def conflict_service_outage(ctx: Context) -> None:
     """The service of a device with an open conflict is still probed: the new box has no web server."""
     rec = ctx.rec
@@ -335,6 +375,7 @@ CHANGES = [
     Change("Expired browser sessions are removed", bounded_sessions),
     Change("First-run setup completion", setup_serialized),
     Change("Path tracing on the Orbit map", orbit_trace_guest),
+    Change("Two devices that answer at one address at the same time", two_live_boxes),
 ]
 
 MANUAL = [

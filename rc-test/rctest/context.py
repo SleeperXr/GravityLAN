@@ -22,6 +22,7 @@ class Context:
     old_image: str
     version: str = ""  # of the image under test, from the image itself
     old_version: str = ""
+    release: str = ""  # what was tagged: VERSION, or the RC named by the image tag (0.8.1-rc.2)
     agent_version: str = ""
     old_agent_version: str = ""
     browser: bool = True
