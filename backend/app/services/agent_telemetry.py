@@ -341,11 +341,16 @@ async def _persist_report_once(
 ) -> dict:
     """One transactional attempt of persisting an agent report; returns the config to send back."""
     db_token, device = await _load_report_targets(db, token_id, device_id, client_ip)
+    agent_config = await _load_or_create_config(db, device.id)
     if db_token:
         _persist_device_metadata(db_token, device, payload)
+    # Token and device first, the metrics row after them: a transaction that wrote telemetry.db
+    # first and then waited for gravitylan.db could wait on a health probe pass doing it the other
+    # way round, both until busy_timeout (lock order, see app.database)
+    await db.flush()
     _build_metrics_row(db, device.id, payload)
 
-    config_to_send = _build_config_payload(await _load_or_create_config(db, device.id))
+    config_to_send = _build_config_payload(agent_config)
     await db.commit()
     return config_to_send
 
