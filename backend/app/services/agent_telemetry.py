@@ -14,6 +14,7 @@ from fastapi import HTTPException, WebSocket
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import raiseload
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.models.agent import AgentConfig, AgentToken, DeviceMetrics
@@ -301,16 +302,21 @@ def _build_config_payload(agent_config: AgentConfig) -> dict:
 _PERSIST_ATTEMPTS = 5
 
 
+# A report only touches the device's own columns: its interfaces and services (both loaded eagerly
+# by default, one query each) are left out, ~20 reports a minute cost two queries less each
+_REPORT_DEVICE_OPTIONS = (raiseload(Device.interfaces), raiseload(Device.services))
+
+
 async def _load_report_targets(
     db: AsyncSession, token_id: int, device_id: int, client_ip: str | None
 ) -> tuple[AgentToken | None, Device]:
     """Fresh token + device for this transaction; remaps both by IP if the device was deleted/recreated."""
     db_token = await db.get(AgentToken, token_id)
-    device = await db.get(Device, device_id)
+    device = await db.get(Device, device_id, options=_REPORT_DEVICE_OPTIONS)
     if device:
         return db_token, device
 
-    dev_res = await db.execute(select(Device).where(Device.ip == client_ip))
+    dev_res = await db.execute(select(Device).where(Device.ip == client_ip).options(*_REPORT_DEVICE_OPTIONS))
     device = dev_res.scalar_one_or_none()
     if not device:
         raise HTTPException(status_code=404, detail="Device mapping lost")

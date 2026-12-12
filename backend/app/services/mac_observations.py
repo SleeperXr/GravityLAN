@@ -134,6 +134,14 @@ async def close_conflicts_on_clean_sighting(
     return closed, closed < len(rows)
 
 
+async def devices_with_open_conflicts(db: AsyncSession) -> set[int]:
+    """Every device that has at least one open MAC conflict (one query, no id list)."""
+    rows = await db.execute(
+        select(DeviceMacObservation.device_id).where(DeviceMacObservation.state == OPEN).distinct()
+    )
+    return set(rows.scalars().all())
+
+
 async def open_conflict_device_ids(db: AsyncSession, device_ids: Iterable[int]) -> set[int]:
     """Subset of ``device_ids`` that currently have at least one open MAC conflict."""
     ids = [i for i in device_ids if i is not None]

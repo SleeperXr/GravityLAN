@@ -92,6 +92,15 @@ def _fresh_scan_slot(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _reset_turbo_throttle():
+    """The Turbo loop's throttle is process-wide: an address one test saved must not be skipped in the next."""
+    from app.scanner.planner import turbo_seen
+    turbo_seen.reset()
+    yield
+    turbo_seen.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_login_rate_limit():
     """Failed logins of one test must not lock the next one out (all use the same client IP)."""
     from app.api.auth import reset_login_rate_limit

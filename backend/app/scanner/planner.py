@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import ipaddress
+import time
 from datetime import datetime, timezone
 from docker.errors import DockerException
 from sqlalchemy import select
@@ -202,10 +203,44 @@ async def _cleanup_planner_offline(
     await update_interface_presence(db, subnets, all_alive_ips, offline_threshold)
 
 
+# The Turbo loop reads the ARP table every 10 s. An entry it already saved with the same MAC is
+# saved again only after this long: every pass used to run ~6 queries per host and take the write
+# lock, for little more than a new last_seen. A new address or a changed MAC is saved at once.
+TURBO_RESYNC_SECONDS = 60.0
+
+
+class _TurboSeen:
+    """(MAC, monotonic time) of the last saved sighting per IP, for the Turbo loop's throttle."""
+
+    def __init__(self) -> None:
+        self._saved: dict[str, tuple[str, float]] = {}
+
+    def due(self, hosts: list[dict], now: float) -> list[dict]:
+        return [
+            h for h in hosts
+            if (prev := self._saved.get(h["ip"])) is None
+            or prev[0] != h["mac"].lower()
+            or now - prev[1] >= TURBO_RESYNC_SECONDS
+        ]
+
+    def mark_saved(self, hosts: list[dict], now: float) -> None:
+        for h in hosts:
+            self._saved[h["ip"]] = (h["mac"].lower(), now)
+
+    def reset(self) -> None:
+        self._saved.clear()
+
+
+turbo_seen = _TurboSeen()
+
+
 async def run_arp_only_scan():
     """
     Extremely fast scan that only looks at the local ARP table.
     Used for the Turbo mode. Filters results by the enabled scan subnets.
+
+    Returns how many entries the table holds in those subnets; only those that are new, changed
+    or not saved for TURBO_RESYNC_SECONDS go to the database.
     """
     async with async_session() as db:
         allowed_nets = await _load_allowed_networks(db)
@@ -226,9 +261,12 @@ async def run_arp_only_scan():
         except (ValueError, OSError):
             logger.debug(f"Planner: Skipping invalid ARP entry {ip}")
 
-    if hosts_to_sync:
+    now = time.monotonic()
+    due = turbo_seen.due(hosts_to_sync, now)
+    if due:
         from app.scanner.sync import sync_hosts_batch
-        await sync_hosts_batch(hosts_to_sync, is_planner_scan=True)
+        await sync_hosts_batch(due, is_planner_scan=True)
+        turbo_seen.mark_saved(due, now)
 
     return len(hosts_to_sync)
 
