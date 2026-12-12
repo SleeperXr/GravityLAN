@@ -70,7 +70,7 @@ async def _discover_subnet_hosts(subnet: str, cancel_event: asyncio.Event | None
     else:
         resolved = await resolve_mac_addresses(alive_hosts)
         # Every box that answers at a monitored device's address, not just the one ARP kept
-        await add_duplicate_answers(resolved)
+        await add_duplicate_answers(resolved, cancel_event)
 
     if resolved:
         await sync_hosts_batch(resolved, is_planner_scan=False, should_invalidate_cache=False)
