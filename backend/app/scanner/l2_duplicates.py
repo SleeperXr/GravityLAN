@@ -62,7 +62,8 @@ async def _arping(binary: str, ip: str) -> set[str] | None:
     """MACs that answered for ``ip``; None when arping could not run (no reply is an empty set)."""
     try:
         proc = await asyncio.create_subprocess_exec(
-            binary, "-c", str(ARPING_COUNT), "-w", str(ARPING_DEADLINE_S), ip,
+            # -b: every request broadcast; after the first reply arping would otherwise ask only that box
+            binary, "-b", "-c", str(ARPING_COUNT), "-w", str(ARPING_DEADLINE_S), ip,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
     except OSError as e:
@@ -81,8 +82,12 @@ async def _arping(binary: str, ip: str) -> set[str] | None:
     return parse_arping_replies(stdout.decode(errors="ignore"), ip)
 
 
-async def probe_answering_macs(ips: list[str]) -> dict[str, set[str]]:
-    """Every MAC that answers ARP for each of ``ips``; addresses arping could not ask are left out."""
+async def probe_answering_macs(ips: list[str], cancel_event: asyncio.Event | None = None) -> dict[str, set[str]]:
+    """Every MAC that answers ARP for each of ``ips``; addresses arping could not ask are left out.
+
+    After ``cancel_event`` is set no further address is asked; those already running end within
+    their deadline, and what they heard is kept.
+    """
     binary = arping_path()
     if not binary or not ips:
         return {}
@@ -90,6 +95,8 @@ async def probe_answering_macs(ips: list[str]) -> dict[str, set[str]]:
 
     async def one(ip: str) -> tuple[str, set[str] | None]:
         async with sem:
+            if cancel_event is not None and cancel_event.is_set():
+                return ip, None
             return ip, await _arping(binary, ip)
 
     results = await asyncio.gather(*(one(ip) for ip in ips))
@@ -103,20 +110,22 @@ async def _documented_macs(ips: set[str]) -> dict[str, str]:
     return {ip: normalise_mac(mac) for ip, mac in rows if is_usable_mac(mac)}
 
 
-async def add_duplicate_answers(hosts: list[dict]) -> int:
+async def add_duplicate_answers(hosts: list[dict], cancel_event: asyncio.Event | None = None) -> int:
     """Add a host entry for every further MAC at a monitored device's address; returns how many.
 
     Changes ``hosts`` in place: the entry of an address where only the documented MAC answered
-    gets ``l2_verified``. Never raises: a failed probe leaves the scan as it was.
+    gets ``l2_verified``; added entries carry ``l2_duplicate``, so the sync only records a
+    conflict with them and never matches a record by their MAC. Never raises: a failed probe
+    leaves the scan as it was.
     """
     try:
-        return await _add_duplicate_answers(hosts)
+        return await _add_duplicate_answers(hosts, cancel_event)
     except Exception as e:  # the scan itself must not fail over this extra look
         logger.warning("Scan: the ARP check for duplicate addresses failed: %s", e)
         return 0
 
 
-async def _add_duplicate_answers(hosts: list[dict]) -> int:
+async def _add_duplicate_answers(hosts: list[dict], cancel_event: asyncio.Event | None) -> int:
     if not arping_path():
         return 0
     with_mac = {h["ip"] for h in hosts if h.get("ip") and is_usable_mac(h.get("mac"))}
@@ -125,7 +134,7 @@ async def _add_duplicate_answers(hosts: list[dict]) -> int:
     documented = await _documented_macs(with_mac)
     if not documented:
         return 0
-    answers = await probe_answering_macs(sorted(documented)[:MAX_PROBED_ADDRESSES])
+    answers = await probe_answering_macs(sorted(documented)[:MAX_PROBED_ADDRESSES], cancel_event)
 
     added = 0
     for ip, macs in answers.items():
@@ -139,7 +148,8 @@ async def _add_duplicate_answers(hosts: list[dict]) -> int:
             continue
         known = {normalise_mac(h.get("mac")) for h in entries if is_usable_mac(h.get("mac"))}
         for mac in sorted(macs - known):
-            hosts.append({"ip": ip, "mac": mac, "hostname": None, "vendor": get_vendor(mac)})
+            vendor = await asyncio.to_thread(get_vendor, mac)
+            hosts.append({"ip": ip, "mac": mac, "hostname": None, "vendor": vendor, "l2_duplicate": True})
             added += 1
     if added:
         logger.info("Scan: arping heard %d further MAC(s) at monitored addresses", added)

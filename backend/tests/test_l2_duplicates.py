@@ -43,8 +43,8 @@ async def test_second_box_at_a_monitored_address_is_added_as_its_own_entry(arpin
     hosts = [{"ip": "192.168.100.3", "mac": FEDO, "hostname": "fedo"}, {"ip": "192.168.100.20", "mac": None}]
 
     assert await l2.add_duplicate_answers(hosts) == 1
-    probe.assert_awaited_once_with(["192.168.100.3"])
-    assert hosts[-1]["ip"] == "192.168.100.3" and hosts[-1]["mac"] == FEDIR
+    probe.assert_awaited_once_with(["192.168.100.3"], None)
+    assert hosts[-1]["ip"] == "192.168.100.3" and hosts[-1]["mac"] == FEDIR and hosts[-1]["l2_duplicate"]
     assert not hosts[0].get("l2_verified")
 
 
@@ -81,3 +81,23 @@ async def test_without_arping_or_on_errors_the_scan_is_unchanged(monkeypatch):
     monkeypatch.setattr(l2, "_documented_macs", AsyncMock(side_effect=RuntimeError("db gone")))
     assert await l2.add_duplicate_answers(hosts) == 0
     assert hosts == [{"ip": "192.168.100.3", "mac": FEDO}]
+
+
+@pytest.mark.asyncio
+async def test_arping_keeps_broadcasting_and_stops_asking_after_cancel(monkeypatch):
+    calls = []
+
+    async def fake_exec(*args, **kwargs):
+        calls.append(args)
+        raise OSError("not here")
+
+    monkeypatch.setattr(l2, "arping_path", lambda: "/usr/bin/arping")
+    monkeypatch.setattr(l2.asyncio, "create_subprocess_exec", fake_exec)
+    await l2.probe_answering_macs(["192.168.100.3"])
+    assert "-b" in calls[0]
+
+    stop = l2.asyncio.Event()
+    stop.set()
+    calls.clear()
+    assert await l2.probe_answering_macs(["192.168.100.3", "192.168.100.4"], stop) == {}
+    assert calls == []

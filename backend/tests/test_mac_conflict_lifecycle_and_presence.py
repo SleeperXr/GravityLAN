@@ -624,3 +624,23 @@ async def test_conflict_reported_once_while_both_boxes_keep_answering(db, scan):
 
     assert await _obs(db, vm.id) == [(vm.id, MAC_B, "open")]
     assert (await _history_statuses(db, vm.id)).count("mac_conflict") == 1
+
+
+@pytest.mark.asyncio
+async def test_duplicate_answer_from_another_monitored_device_never_moves_it(db, scan):
+    """B also answers ARP at A's address: that is a conflict at A, not an IP change of B."""
+    a = Device(ip="192.168.110.5", mac=MAC_A, display_name="A", is_online=True)
+    b = Device(ip="192.168.110.6", mac=MAC_B, display_name="B", is_online=True)
+    db.add_all([a, b])
+    await db.commit()
+
+    await scan(
+        {"ip": "192.168.110.5", "mac": MAC_A},
+        {"ip": "192.168.110.6", "mac": MAC_B},
+        {"ip": "192.168.110.5", "mac": MAC_B, "l2_duplicate": True},
+    )
+    await db.refresh(a)
+    await db.refresh(b)
+    assert (a.ip, a.mac, b.ip, b.mac) == ("192.168.110.5", MAC_A, "192.168.110.6", MAC_B)
+    assert await _obs(db, a.id) == [(a.id, MAC_B, "open")]
+    assert await _obs(db, b.id) == []

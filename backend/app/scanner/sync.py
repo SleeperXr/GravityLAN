@@ -742,6 +742,18 @@ async def _sync_second_address(db, dev, match_type: str | None, hit: ScanHit, ct
     return await _sync_discovered(db, None, None, hit, ctx)
 
 
+async def _record_duplicate_answer(db, hit: ScanHit, ctx: SyncContext) -> None:
+    """A further box that answered arping at a monitored address (l2_duplicates). Does NOT commit.
+
+    It only tells of a conflict at that address: it never matches, moves, refreshes or creates a
+    record by its MAC, which may well be another monitored device answering there too.
+    """
+    dev = await _query_by_ip(db, Device, hit.ip) if hit.ip else None
+    if dev is not None and _macs_conflict(dev.mac, hit.mac, hit.is_valid_mac):
+        await record_mac_conflict(db, dev, hit.mac, "scan", ctx.reported_macs)
+    return None
+
+
 async def _sync_host_internal(db, host: dict, ctx: SyncContext | None = None):
     """
     Internal logic for syncing a single host. Does NOT commit.
@@ -749,6 +761,9 @@ async def _sync_host_internal(db, host: dict, ctx: SyncContext | None = None):
     hit = ScanHit.from_host(host)
     if ctx is None:
         ctx = await load_sync_context(db)
+
+    if host.get("l2_duplicate"):
+        return await _record_duplicate_answer(db, hit, ctx)
 
     # 0. A further address of a known device (e.g. a router's VLAN gateway)
     iface = await _query_by_ip(db, DeviceInterface, hit.ip) if hit.ip else None
