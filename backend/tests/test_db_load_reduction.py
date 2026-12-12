@@ -52,7 +52,7 @@ def turbo(monkeypatch, db):
     monkeypatch.setattr(planner, "get_local_arp_table", lambda: dict(state["table"]))
     monkeypatch.setattr(planner, "get_linux_stale_ips", lambda: set())
     monkeypatch.setattr(planner.time, "monotonic", lambda: state["now"])
-    sync_mock = AsyncMock()
+    sync_mock = AsyncMock(side_effect=lambda hosts, **kw: [object() for _ in hosts])
     monkeypatch.setattr("app.scanner.sync.sync_hosts_batch", sync_mock)
     return sync_mock, state
 
@@ -102,7 +102,7 @@ async def test_turbo_saves_again_after_a_failed_save(turbo, db):
     with pytest.raises(RuntimeError):
         await planner.run_arp_only_scan()
 
-    sync_mock.side_effect = None
+    sync_mock.side_effect = lambda hosts, **kw: [object() for _ in hosts]
     state["now"] += 10
     await planner.run_arp_only_scan()
     assert _saved_ips(sync_mock) == {"192.168.1.10", "192.168.1.11"}
@@ -191,3 +191,16 @@ async def test_agent_report_loads_the_device_without_interfaces_and_services(db)
     assert device.id == dev_id and loaded_token.id == token_id
     unloaded = inspect(device).unloaded
     assert "interfaces" in unloaded and "services" in unloaded
+
+
+async def test_turbo_saves_again_after_a_rolled_back_batch(turbo, db):
+    """Stale data rolls the batch back and returns no records: nothing was saved, nothing is throttled."""
+    sync_mock, state = turbo
+    await _lan(db)
+    sync_mock.side_effect = lambda hosts, **kw: []
+    await planner.run_arp_only_scan()
+
+    state["now"] += 10
+    await planner.run_arp_only_scan()
+    assert sync_mock.await_count == 2
+    assert _saved_ips(sync_mock) == {"192.168.1.10", "192.168.1.11"}
