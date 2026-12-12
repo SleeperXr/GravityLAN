@@ -120,13 +120,15 @@ def two_live_boxes(ctx: Context) -> None:
     finally:
         ctx.lab.rm("dev-twin-b")
 
+    device_id = device["id"]
     c.start_scan([SUBNET])
-    device = c.device_by_ip(ip) or {}
+    after = c.device_by_ip(ip)
     conflicts = c.get("/api/devices/mac-conflicts")
     gone = not any((g.get("observed_mac") or "").lower() == mac_b for g in conflicts)
-    rec.check(gone and not device.get("presence_frozen"),
-              "once the second box is gone, the next scan closes the conflict by itself",
-              f"presence_frozen {device.get('presence_frozen')}, conflicts: {conflicts}")
+    kept = bool(after) and after.get("id") == device_id and (after.get("mac") or "").lower() == mac_a
+    rec.check(gone and kept and not after.get("presence_frozen"),
+              "once the second box is gone, the next scan closes the conflict by itself (same device, same MAC)",
+              f"device: {after}, conflicts: {conflicts}")
     ctx.lab.rm("dev-twin-a")
 
 

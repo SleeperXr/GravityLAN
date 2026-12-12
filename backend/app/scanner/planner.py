@@ -272,7 +272,7 @@ async def _scan_and_resolve_subnet(
         subnet_target_ips = None
     resolved_hosts = await resolve_mac_addresses(alive_hosts, all_target_ips=subnet_target_ips)
     # 2a. Every box that answers at a monitored device's address, not just the one ARP kept
-    await add_duplicate_answers(resolved_hosts)
+    await add_duplicate_answers(resolved_hosts, cancel_event)
 
     # 2b. Names nmap's reverse DNS missed: NetBIOS, mDNS, OS resolver, ping -a
     nameless = [h for h in resolved_hosts if is_ip_like(h.get("hostname"))]
