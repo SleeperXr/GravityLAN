@@ -12,6 +12,7 @@ services:
   gravitylan:
     image: sleeperxr/gravitylan:latest
     container_name: GravityLAN_MultiVLAN
+    hostname: gravitylan
     restart: unless-stopped
     cap_add:
       - NET_RAW

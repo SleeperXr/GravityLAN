@@ -4,6 +4,7 @@ services:
   gravitylan:
     image: sleeperxr/gravitylan:latest
     container_name: GravityLAN_Macvlan
+    hostname: gravitylan
     restart: always
     cap_add:
       - NET_RAW

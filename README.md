@@ -47,7 +47,7 @@ GravityLAN is a self-hosted dashboard for home and lab networks. It scans your s
 ## Quick Start
 
 ```bash
-docker run -d --name gravitylan \
+docker run -d --name gravitylan --hostname gravitylan \
   -p 8000:8000 \
   -v gravitylan-data:/app/data \
   -e PUID=1000 -e PGID=1000 \

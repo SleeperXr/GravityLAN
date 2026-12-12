@@ -8,6 +8,7 @@ services:
       dockerfile: Dockerfile
     image: sleeperxr/gravitylan:latest
     container_name: GravityLAN
+    hostname: gravitylan
     restart: unless-stopped
     network_mode: host
     cap_add:
