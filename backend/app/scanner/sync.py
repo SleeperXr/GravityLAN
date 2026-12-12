@@ -23,6 +23,7 @@ from app.services.mac_observations import (
     clear_observations,
     close_conflicts_on_clean_sighting,
     collect_usable_macs_by_ip,
+    devices_with_open_conflicts,
     macs_differ,
     open_conflict_device_ids,
     record_mac_conflict,
@@ -45,6 +46,20 @@ class SyncContext:
     reported_macs: ReportedPairs = field(default_factory=ReportedPairs)
     # All usable normalised MACs seen per IP in this batch (detects ambiguous A+B passes)
     batch_macs_by_ip: dict[str, set[str]] = field(default_factory=dict)
+    # Devices with an open MAC conflict, loaded once per batch; None: not loaded, ask the database.
+    # A clean sighting only has something to close for these, so the others skip that DELETE.
+    open_conflict_ids: set[int] | None = None
+
+    def may_have_open_conflict(self, device_id: int | None) -> bool:
+        return self.open_conflict_ids is None or device_id in self.open_conflict_ids
+
+    def note_open_conflict(self, device_id: int | None) -> None:
+        if self.open_conflict_ids is not None and device_id is not None:
+            self.open_conflict_ids.add(device_id)
+
+    def note_conflicts_closed(self, device_id: int | None) -> None:
+        if self.open_conflict_ids is not None:
+            self.open_conflict_ids.discard(device_id)
 
     def subnet_for(self, ip: str | None):
         try:
@@ -209,6 +224,7 @@ async def _sync_batch_once(hosts: list[dict]) -> tuple[str, list, "SyncContext"]
     async with async_session() as db:
         ctx = await load_sync_context(db)
         ctx.batch_macs_by_ip = collect_usable_macs_by_ip(hosts)
+        ctx.open_conflict_ids = await devices_with_open_conflicts(db)
         for position, host in enumerate(hosts, start=1):
             try:
                 res = await _sync_host_internal(db, host, ctx)
@@ -624,6 +640,7 @@ async def _update_dashboard_device(db, dev, disc, hit: ScanHit, match_type: str 
         # Another valid MAC answered at this IP: record the conflict once, but do not confirm
         # the documented device as online, update last_seen/missed_scans, or adopt a foreign name.
         await record_mac_conflict(db, dev, hit.mac, "scan", ctx.reported_macs)
+        ctx.note_open_conflict(dev.id)
         return
     batch_macs = ctx.batch_macs_by_ip.get(dev.ip, ()) if dev.ip else ()
     batch_has_conflict = any(macs_differ(dev.mac, m) for m in batch_macs)
@@ -631,12 +648,13 @@ async def _update_dashboard_device(db, dev, disc, hit: ScanHit, match_type: str 
         # Both the documented MAC and a conflicting MAC were seen for this IP in the same pass:
         # treat the pass as ambiguous regardless of entry order (no confirmation, no auto-recovery).
         return
-    if match_type == "exact":
+    if match_type == "exact" and ctx.may_have_open_conflict(dev.id):
         # A clean sighting of the documented MAC closes the conflicts it proves gone; while one stays
         # open (the other box may still answer, the ARP table shows only one MAC) presence stays frozen
         _, still_open = await close_conflicts_on_clean_sighting(db, dev.id, verified=hit.l2_verified)
         if still_open:
             return
+        ctx.note_conflicts_closed(dev.id)
     _refresh_device(dev, disc, hit)
     if dev.ip != hit.ip:
         await _move_device_to_scanned_ip(db, dev, hit, match_type, ctx)
@@ -751,6 +769,7 @@ async def _record_duplicate_answer(db, hit: ScanHit, ctx: SyncContext) -> None:
     dev = await _query_by_ip(db, Device, hit.ip) if hit.ip else None
     if dev is not None and _macs_conflict(dev.mac, hit.mac, hit.is_valid_mac):
         await record_mac_conflict(db, dev, hit.mac, "scan", ctx.reported_macs)
+        ctx.note_open_conflict(dev.id)
     return None
 
 
