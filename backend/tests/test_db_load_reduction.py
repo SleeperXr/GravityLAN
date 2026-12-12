@@ -204,3 +204,64 @@ async def test_turbo_saves_again_after_a_rolled_back_batch(turbo, db):
     await planner.run_arp_only_scan()
     assert sync_mock.await_count == 2
     assert _saved_ips(sync_mock) == {"192.168.1.10", "192.168.1.11"}
+
+
+# --- Quick scan batch: one load per table instead of queries per host ------------
+
+def _record_statements(db):
+    statements = []
+
+    def before(conn, cursor, statement, params, context, executemany):
+        statements.append(statement)
+
+    target = db.bind.sync_engine
+    event.listen(target, "before_cursor_execute", before)
+    return statements, lambda: event.remove(target, "before_cursor_execute", before)
+
+
+async def _network_of(db, count: int) -> list[dict]:
+    from app.models.device import DiscoveredHost, Service
+    db.add(Subnet(cidr="192.168.1.0/24", name="LAN"))
+    hosts = []
+    for n in range(1, count + 1):
+        ip, mac = f"192.168.1.{n}", f"02:00:00:00:01:{n:02x}"
+        if n % 2:  # every other host is a monitored device with a service
+            dev = Device(ip=ip, mac=mac, display_name=f"dev{n}", is_online=True)
+            db.add(dev)
+            await db.flush()
+            db.add(Service(device_id=dev.id, name="ssh", protocol="tcp", port=22))
+        db.add(DiscoveredHost(ip=ip, mac=mac, hostname=f"h{n}", is_online=True, is_monitored=bool(n % 2)))
+        hosts.append({"ip": ip, "mac": mac, "hostname": f"h{n}"})
+    await db.commit()
+    return hosts
+
+
+async def test_a_scan_batch_costs_a_fixed_number_of_statements_not_some_per_host(db):
+    hosts = await _network_of(db, 50)
+    statements, stop = _record_statements(db)
+    try:
+        await _scan(db, *hosts)
+    finally:
+        stop()
+    reads = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+    # Context, open conflicts and the three tables with their eager collections: about ten,
+    # whatever the size of the batch (before: five or six per host, ~280 here)
+    assert len(reads) <= 15, f"{len(reads)} SELECTs for 50 hosts"
+
+
+async def test_the_index_sees_a_record_added_earlier_in_the_same_batch(db):
+    db.add(Subnet(cidr="192.168.1.0/24", name="LAN"))
+    await db.commit()
+    from app.models.device import DiscoveredHost
+
+    # The same new box twice in one batch (two passes of one scan): one record, not two
+    await _scan(db, {"ip": "192.168.1.77", "mac": MAC_A}, {"ip": "192.168.1.77", "mac": MAC_A, "hostname": "nas"})
+    rows = (await db.execute(select(DiscoveredHost).where(DiscoveredHost.ip == "192.168.1.77"))).scalars().all()
+    assert len(rows) == 1 and rows[0].hostname == "nas"
+
+
+async def test_the_index_is_gone_after_the_batch(db):
+    db.add(Subnet(cidr="192.168.1.0/24", name="LAN"))
+    await db.commit()
+    await _scan(db, {"ip": "192.168.1.5", "mac": MAC_A})
+    assert sync_mod._batch_index(db) is None

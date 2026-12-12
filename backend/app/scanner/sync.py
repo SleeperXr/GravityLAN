@@ -7,8 +7,8 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from sqlalchemy import delete, func, or_, select
-from sqlalchemy.exc import OperationalError
+from sqlalchemy import delete, func, inspect, or_, select
+from sqlalchemy.exc import MultipleResultsFound, OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.database import async_session
@@ -218,30 +218,91 @@ async def commit_or_discard(db) -> str:
         raise
 
 
+_INDEX_KEY = "gravitylan.sync_index"
+_INDEXED_MODELS = (Device, DiscoveredHost, DeviceInterface)
+
+
+class BatchIndex:
+    """Every Device, DiscoveredHost and DeviceInterface, loaded once for a scan batch.
+
+    The lookups below used to run a query per host (5 to 6 with the device's eagerly loaded
+    interfaces and services), ~160 statements for a quick scan of 55 hosts. With the index a
+    batch loads the three tables once and matches in memory.
+
+    The rows are the session's own objects, so a lookup sees what the batch has done so far: a
+    record it added, moved or deleted. The queries ran without autoflush and saw only what was
+    flushed; for a second sighting in the same batch the index gives the more faithful answer
+    (see ReportedPairs for the same gap).
+    """
+
+    def __init__(self, db, rows: dict) -> None:
+        self._db = db
+        self._loaded = rows  # strong references: the identity map only holds them weakly
+
+    @classmethod
+    async def load(cls, db) -> "BatchIndex":
+        rows = {model: list((await db.execute(select(model))).scalars().all()) for model in _INDEXED_MODELS}
+        return cls(db, rows)
+
+    def rows(self, model) -> list:
+        """The live records of ``model`` in this session, oldest id first (new ones last)."""
+        session = self._db.sync_session
+        found: dict[int, object] = {}
+        for obj in self._loaded[model]:
+            found[id(obj)] = obj
+        for obj in session.identity_map.values():
+            if isinstance(obj, model):
+                found.setdefault(id(obj), obj)
+        for obj in session.new:
+            if isinstance(obj, model):
+                found.setdefault(id(obj), obj)
+        live = [obj for obj in found.values() if _is_live(session, obj)]
+        live.sort(key=lambda obj: (obj.id is None, obj.id or 0))
+        return live
+
+
+def _is_live(session, obj) -> bool:
+    state = inspect(obj)
+    return not (state.deleted or state.was_deleted or state.detached or obj in session.deleted)
+
+
+def _batch_index(db) -> BatchIndex | None:
+    return db.info.get(_INDEX_KEY)
+
+
 async def _sync_batch_once(hosts: list[dict]) -> tuple[str, list, "SyncContext"]:
     """Apply ``hosts`` in one new session and commit; returns (commit outcome, results, context)."""
-    results = []
     async with async_session() as db:
-        ctx = await load_sync_context(db)
-        ctx.batch_macs_by_ip = collect_usable_macs_by_ip(hosts)
-        ctx.open_conflict_ids = await devices_with_open_conflicts(db)
-        for position, host in enumerate(hosts, start=1):
-            try:
-                res = await _sync_host_internal(db, host, ctx)
-                results.append(res)
-            except OperationalError as e:
-                # A lock met by a flush or DELETE inside one host leaves the session unusable:
-                # the whole batch is redone, not just this host skipped
-                if not _is_lock_error(e):
-                    raise
-                await db.rollback()
-                return "locked", [], ctx
-            except Exception:
-                # Nothing of the host itself (address, MAC, names) and nothing of the error built
-                # from it goes into the log, only where in the batch it was
-                logger.error("Sync: Failed to process host %d of %d in the batch; it was skipped", position, len(hosts))
+        try:
+            return await _sync_batch_indexed(db, hosts)
+        finally:
+            db.info.pop(_INDEX_KEY, None)
 
-        outcome = await commit_or_discard(db)
+
+async def _sync_batch_indexed(db, hosts: list[dict]) -> tuple[str, list, "SyncContext"]:
+    """The batch itself, with the BatchIndex in ``db.info`` for the lookups."""
+    results = []
+    ctx = await load_sync_context(db)
+    ctx.batch_macs_by_ip = collect_usable_macs_by_ip(hosts)
+    ctx.open_conflict_ids = await devices_with_open_conflicts(db)
+    db.info[_INDEX_KEY] = await BatchIndex.load(db)
+    for position, host in enumerate(hosts, start=1):
+        try:
+            res = await _sync_host_internal(db, host, ctx)
+            results.append(res)
+        except OperationalError as e:
+            # A lock met by a flush or DELETE inside one host leaves the session unusable:
+            # the whole batch is redone, not just this host skipped
+            if not _is_lock_error(e):
+                raise
+            await db.rollback()
+            return "locked", [], ctx
+        except Exception:
+            # Nothing of the host itself (address, MAC, names) and nothing of the error built
+            # from it goes into the log, only where in the batch it was
+            logger.error("Sync: Failed to process host %d of %d in the batch; it was skipped", position, len(hosts))
+
+    outcome = await commit_or_discard(db)
     return outcome, results, ctx
 
 
@@ -297,22 +358,47 @@ def _mac_equals(model, mac: str):
     return func.lower(model.mac) == (mac or "").lower()
 
 
+def _mac_matches(record, mac: str | None) -> bool:
+    """_mac_equals in memory: a record without a MAC matches nothing, as lower(NULL) in SQL."""
+    return record.mac is not None and record.mac.lower() == (mac or "").lower()
+
+
+def _one_or_none(records: list):
+    """scalar_one_or_none() for a list: a second record is the same error the query raised."""
+    if len(records) > 1:
+        raise MultipleResultsFound("Multiple rows were found when one or none was required")
+    return records[0] if records else None
+
+
 async def _query_by_mac_and_ip(db, model, mac: str, ip: str):
+    if (index := _batch_index(db)) is not None:
+        return _one_or_none([r for r in index.rows(model) if _mac_matches(r, mac) and r.ip == ip])
     res = await db.execute(select(model).where(_mac_equals(model, mac), model.ip == ip))
     return res.scalar_one_or_none()
 
 
 async def _query_by_ip(db, model, ip: str):
+    if (index := _batch_index(db)) is not None:
+        return _one_or_none([r for r in index.rows(model) if r.ip == ip])
     res = await db.execute(select(model).where(model.ip == ip))
     return res.scalar_one_or_none()
 
 
 async def _query_by_mac_all(db, model, mac: str):
+    if (index := _batch_index(db)) is not None:
+        return [r for r in index.rows(model) if _mac_matches(r, mac)]
     res = await db.execute(select(model).where(_mac_equals(model, mac)))
     return res.scalars().all()
 
 
 async def _query_by_mac_ordered(db, model, mac: str):
+    if (index := _batch_index(db)) is not None:
+        matches = [r for r in index.rows(model) if _mac_matches(r, mac)]
+        # ORDER BY is_monitored DESC, custom_name DESC: SQLite sorts NULL lowest, so last here
+        matches.sort(key=lambda r: r.custom_name is None)
+        matches.sort(key=lambda r: r.custom_name or "", reverse=True)
+        matches.sort(key=lambda r: bool(r.is_monitored), reverse=True)
+        return matches
     res = await db.execute(
         select(model)
         .where(_mac_equals(model, mac))
@@ -322,6 +408,13 @@ async def _query_by_mac_ordered(db, model, mac: str):
 
 
 async def _query_by_name(db, model, name: str, name_columns):
+    if (index := _batch_index(db)) is not None:
+        wanted = name.lower()
+        keys = [col.key for col in name_columns]
+        return [
+            r for r in index.rows(model)
+            if any((value := getattr(r, key)) is not None and value.lower() == wanted for key in keys)
+        ]
     # Literal, case-insensitive: with ilike a "_" or "%" in a name was a wildcard ("esp_01" found "esp-01")
     clauses = [func.lower(col) == name.lower() for col in name_columns]
     res = await db.execute(select(model).where(or_(*clauses)))
