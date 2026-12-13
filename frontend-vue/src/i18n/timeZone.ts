@@ -18,13 +18,23 @@ export function isValidTimeZone(zone: string): boolean {
   }
 }
 
+// Asking the browser builds an Intl.DateTimeFormat, which lists that format a time per row would
+// pay for on every row; the answer is reused for a second, so a changed system zone still shows soon
+const BROWSER_ZONE_TTL_MS = 1000;
+let browserZone: { zone: string; at: number } | null = null;
+
 /** The zone the operating system / browser reports, UTC when it reports none. */
 export function browserTimeZone(): string {
+  const now = Date.now();
+  if (browserZone && now - browserZone.at < BROWSER_ZONE_TTL_MS) return browserZone.zone;
+  let zone = 'UTC';
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   } catch {
-    return 'UTC';
+    // keep UTC
   }
+  browserZone = { zone, at: now };
+  return zone;
 }
 
 function stored(): string {
