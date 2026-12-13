@@ -5,6 +5,13 @@ schema, and the measurement data (health samples, agent metrics and their rollup
 lives in ``telemetry.db``, attached to every connection as schema ``telemetry``.
 Queries and sessions stay the same for both; the telemetry file can be sized,
 vacuumed and wiped on its own and is not part of a backup.
+
+Lock order: SQLite locks each file for writing when a transaction first writes to it. A
+transaction that writes both files must write the inventory first and telemetry after it
+(flush the inventory changes, then add the measurement rows). Two transactions that take
+them in opposite order wait on each other until busy_timeout (30 s) runs out, and every
+other write to the inventory waits behind them. The unit of work's own order of a mixed
+flush is not something to rely on: it put an agent report's metrics row first.
 """
 
 from collections.abc import AsyncGenerator
