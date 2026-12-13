@@ -224,7 +224,7 @@
       "back_to_sessions": "Back to sessions ({{count}})"
     },
     "logs": {
-      "subtitle": "What the backend is logging right now – live, the last 500 lines.",
+      "subtitle": "What the backend is logging right now – live, newest on top; older lines load as you scroll down.",
       "live": "Live",
       "paused": "Paused",
       "reconnecting": "Reconnecting …",
@@ -237,6 +237,10 @@
       "paused_hint": "Paused – resume to receive new lines.",
       "no_match": "No line matches the filter or search.",
       "jump": "Live",
+      "load_older": "Load older lines",
+      "loading_older": "Loading older lines …",
+      "older_failed": "Could not load older lines",
+      "start_of_log": "The server keeps nothing older.",
       "copied_one": "{{count}} line copied",
       "copied_other": "{{count}} lines copied",
       "copy_failed": "Could not copy"

@@ -53,10 +53,22 @@ export function formatNumber(value: number, options?: Intl.NumberFormatOptions):
 }
 
 /** Dates and times in the chosen time zone (Settings → Language & appearance), the browser's by default. */
+// Building an Intl.DateTimeFormat costs about 100 times as much as using one; lists that format a
+// time per row (the live log: two per line, on every new line) made that most of their render time
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
+
 export function formatDateTime(value: string | number | Date, options?: Intl.DateTimeFormatOptions): string {
   const date = value instanceof Date ? value : new Date(value);
   const opts = options ?? { dateStyle: 'medium', timeStyle: 'short' };
-  return new Intl.DateTimeFormat(locale.value === 'de' ? 'de-DE' : 'en-US', { timeZone: activeTimeZone(), ...opts }).format(date);
+  const tag = locale.value === 'de' ? 'de-DE' : 'en-US';
+  const zone = activeTimeZone();
+  const key = `${tag}|${zone}|${JSON.stringify(opts)}`;
+  let format = dateFormats.get(key);
+  if (!format) {
+    format = new Intl.DateTimeFormat(tag, { timeZone: zone, ...opts });
+    dateFormats.set(key, format);
+  }
+  return format.format(date);
 }
 
 export { i18next };

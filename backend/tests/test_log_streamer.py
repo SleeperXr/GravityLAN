@@ -54,6 +54,40 @@ def test_handler_buffers_messages():
     assert handler.get_history() == ["msg2", "msg3", "msg4"]  # ring buffer
 
 
+def test_handler_pages_backwards_by_sequence_number():
+    """The live view opens with the newest lines and fetches older ones before its oldest on demand."""
+    handler = LogStreamerHandler(capacity=10)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    for i in range(1, 13):  # seq 1..12, the buffer keeps 3..12
+        handler.emit(logging.LogRecord("t", logging.INFO, __file__, 1, f"msg{i}", (), None))
+
+    newest = handler.page(limit=4)
+    assert newest == {"lines": [{"seq": s, "line": f"msg{s}"} for s in (9, 10, 11, 12)], "more": True, "stream": handler.stream_id}
+    # A restarted backend counts from 1 again under another stream id
+    assert LogStreamerHandler().stream_id != handler.stream_id
+    older = handler.page(before=9, limit=4)
+    assert [entry["seq"] for entry in older["lines"]] == [5, 6, 7, 8] and older["more"] is True
+    oldest = handler.page(before=5, limit=4)
+    assert [entry["seq"] for entry in oldest["lines"]] == [3, 4] and oldest["more"] is False
+    assert handler.page(before=3)["lines"] == [] and handler.page(before=3)["more"] is False
+
+
+@pytest.mark.asyncio
+async def test_handler_broadcasts_each_line_with_its_sequence_number():
+    import asyncio
+    import json
+
+    handler = LogStreamerHandler()
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    ws = MagicMock()
+    ws.send_text = AsyncMock()
+    handler.subscribe(ws)
+    handler.emit(logging.LogRecord("t", logging.INFO, __file__, 1, "live", (), None))
+    for _ in range(3):
+        await asyncio.sleep(0)
+    assert json.loads(ws.send_text.await_args.args[0]) == {"seq": 1, "line": "live"}
+
+
 def test_handler_no_loop_no_crash():
     handler = LogStreamerHandler()
     handler.setFormatter(logging.Formatter("%(message)s"))

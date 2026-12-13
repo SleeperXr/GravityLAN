@@ -143,18 +143,19 @@ def _log_app():
     return app
 
 
-def test_logs_websocket_sends_history_then_streams_until_the_client_leaves(monkeypatch):
+def test_logs_websocket_sends_history_at_once_then_streams_until_the_client_leaves(monkeypatch):
     from app.services import log_streamer
 
     subscribed = []
     monkeypatch.setattr("app.api.auth.authenticate_websocket", AsyncMock(return_value={"authenticated": True, "auth_type": "session", "identity": "session_x"}))
-    monkeypatch.setattr(log_streamer.log_handler, "get_history", lambda: ["line one", "line two"])
+    monkeypatch.setattr(log_streamer.log_handler, "page", lambda: {"lines": [{"seq": 1, "line": "line one"}, {"seq": 2, "line": "line two"}], "more": False, "stream": "s1"})
     monkeypatch.setattr(log_streamer.log_handler, "subscribe", lambda ws: subscribed.append(ws))
     monkeypatch.setattr(log_streamer.log_handler, "unsubscribe", lambda ws: subscribed.remove(ws))
 
     client = TestClient(_log_app())
     with client.websocket_connect("/api/logs/ws") as ws:
-        assert [ws.receive_text(), ws.receive_text()] == ["line one", "line two"]
+        # The history arrives as one message, not line by line
+        assert ws.receive_json() == {"history": [{"seq": 1, "line": "line one"}, {"seq": 2, "line": "line two"}], "more": False, "stream": "s1"}
         ws.send_text("ping")
         assert len(subscribed) == 1
     client.close()
@@ -171,7 +172,7 @@ def test_logs_websocket_stops_without_authorization(monkeypatch):
 
     history = []
     monkeypatch.setattr("app.api.auth.authenticate_websocket", refuse)
-    monkeypatch.setattr(log_streamer.log_handler, "get_history", lambda: history.append("read") or [])
+    monkeypatch.setattr(log_streamer.log_handler, "page", lambda: history.append("read") or {"lines": [], "more": False})
 
     with pytest.raises(WebSocketDisconnect):
         with TestClient(_log_app()).websocket_connect("/api/logs/ws"):

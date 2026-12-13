@@ -2,22 +2,24 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useSlashFocus } from '@/composables/useSlashFocus';
 import { useRoute, useRouter } from 'vue-router';
-import { ArrowUp, Copy, Pause, Play, ScrollText, Search, Terminal, Trash2 } from 'lucide-vue-next';
+import { ArrowUp, Copy, History, Loader2, Pause, Play, ScrollText, Search, Terminal, Trash2 } from 'lucide-vue-next';
 import PageHeader from '@/components/ui/PageHeader.vue';
 import Button from '@/components/ui/Button.vue';
 import Tabs from '@/components/ui/Tabs.vue';
 import AuditLog from '@/components/logstream/AuditLog.vue';
-import { MAX_LINES, countLevels, filterLogs, parseLogLine, type LogLevel, type LogLine } from '@/components/logstream/logModel';
+import { MAX_LINES, countLevels, filterLogs, mergeLines, parseLogMessage, type LogLevel, type LogLine, type RawLogLine } from '@/components/logstream/logModel';
+import { api } from '@/api/client';
 import { copyText } from '@/lib/clipboard';
 import { useToast } from '@/composables/useToast';
 import { usePageTour } from '@/composables/usePageTour';
 import { formatDateTime, t } from '@/i18n';
 
 /**
- * Two tabs: the live backend log over /api/logs/ws (last 500 lines, for debugging) and the audit log
- * (who did what). The live log shows the newest line on top and grows upwards; scrolled down into
- * older lines it holds the view until "jump to newest". Copying keeps the time order (oldest
- * first). Its stream only runs while its tab is open.
+ * Two tabs: the live backend log over /api/logs/ws (for debugging) and the audit log (who did what).
+ * The live log opens with the newest 200 lines in one message and shows the newest on top; new
+ * lines come in on top, older ones load from GET /api/logs/history when scrolled to the bottom.
+ * Scrolled down into older lines it holds the view until "jump to newest". Copying keeps the time
+ * order (oldest first). Its stream only runs while its tab is open.
  */
 const { showToast } = useToast();
 const lines = ref<LogLine[]>([]);
@@ -29,8 +31,16 @@ const searchInputRef = ref<HTMLInputElement | null>(null);
 useSlashFocus(searchInputRef);
 const follow = ref(true);
 const box = ref<HTMLElement | null>(null);
+const hasOlder = ref(false);
+const loadingOlder = ref(false);
+const olderFailed = ref(false);
+// The backend run the lines come from: its sequence numbers start at 1 again after a restart
+let stream: string | null = null;
+// Older lines read on demand stay, even while following the newest, until the view is back on top
+let keepOlder = false;
+// Raised by Clear and a backend restart: a page of older lines asked for before is not used then
+let generation = 0;
 let ws: WebSocket | null = null;
-let nextId = 1;
 let retry: number | undefined;
 
 // The tab is in the URL (?view=audit), so it survives a reload and can be linked
@@ -62,10 +72,86 @@ function open() {
     if (streaming.value) retry = window.setTimeout(open, 5000);
   };
   socket.onmessage = (event) => {
-    const next = [...lines.value, parseLogLine(String(event.data), nextId++)];
-    lines.value = next.length > MAX_LINES ? next.slice(-MAX_LINES) : next;
+    const msg = parseLogMessage(String(event.data));
+    if (!msg) return;
+    if (msg.kind === 'history') {
+      if (msg.stream !== stream) {
+        // Another backend run (a restart): its numbers mean other lines, so the view starts over
+        if (stream !== null) resetLines();
+        stream = msg.stream;
+      }
+      pending.push(...msg.lines);
+      // After a reconnect the view keeps what it has; on first open the backend says what is older
+      if (lines.value.length === 0) hasOlder.value = msg.more;
+    } else pending.push(msg.line);
+    scheduleFlush();
   };
 }
+
+// Lines that arrive together are shown together: one render per frame, not one per line (a busy
+// log used to re-render the whole list for every single line)
+let pending: RawLogLine[] = [];
+let flushHandle: number | undefined;
+function scheduleFlush() {
+  if (flushHandle !== undefined) return;
+  flushHandle = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(flush) : window.setTimeout(flush, 16);
+}
+function cancelFlush() {
+  if (flushHandle === undefined) return;
+  if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(flushHandle);
+  window.clearTimeout(flushHandle);
+  flushHandle = undefined;
+}
+function flush() {
+  flushHandle = undefined;
+  const batch = pending;
+  pending = [];
+  let next = mergeLines(lines.value, batch);
+  // Following the newest, the list stays short; lines read further down stay until the view is back on top
+  if (follow.value && !keepOlder && next.length > MAX_LINES) {
+    next = next.slice(-MAX_LINES);
+    hasOlder.value = true;
+  }
+  lines.value = next;
+}
+
+async function loadOlder() {
+  if (!hasOlder.value || loadingOlder.value || lines.value.length === 0) return;
+  const asked = generation;
+  loadingOlder.value = true;
+  olderFailed.value = false;
+  try {
+    const page = await api.getLogHistory(lines.value[0].id);
+    if (asked !== generation) return;
+    if (page.stream && stream && page.stream !== stream) {
+      // The backend restarted meanwhile; the new stream brings its own history
+      hasOlder.value = false;
+      return;
+    }
+    const next = mergeLines(lines.value, page.lines);
+    if (next !== lines.value) {
+      keepScroll = true;
+      keepOlder = true;
+      lines.value = next;
+    }
+    hasOlder.value = page.more;
+  } catch {
+    if (asked === generation) olderFailed.value = true;
+  } finally {
+    if (asked === generation) loadingOlder.value = false;
+  }
+}
+
+function resetLines() {
+  generation++;
+  pending = [];
+  lines.value = [];
+  hasOlder.value = false;
+  loadingOlder.value = false;
+  olderFailed.value = false;
+  keepOlder = false;
+}
+
 
 function close() {
   window.clearTimeout(retry);
@@ -78,7 +164,10 @@ function close() {
 
 const streaming = computed(() => tab.value === 'live' && !paused.value);
 watch(streaming, (on) => (on ? open() : close()), { immediate: true });
-onBeforeUnmount(close);
+onBeforeUnmount(() => {
+  close();
+  cancelFlush();
+});
 
 const visible = computed(() => filterLogs(lines.value, level.value, search.value));
 // Newest first: the live state is at the top, where the view opens; with a full log there is
@@ -88,22 +177,33 @@ const counts = computed(() => countLevels(lines.value));
 
 function onScroll() {
   const el = box.value;
-  if (el) follow.value = el.scrollTop < 24;
+  if (!el) return;
+  const atTop = el.scrollTop < 24;
+  // Back on top after reading further down: the list may shrink to its usual length again
+  if (atTop && !follow.value) keepOlder = false;
+  follow.value = atTop;
+  // Near the bottom: the next older lines, before the reader gets there
+  if (!olderFailed.value && el.scrollHeight - el.scrollTop - el.clientHeight < 200) void loadOlder();
 }
 
 function jumpToNewest() {
   follow.value = true;
+  keepOlder = false;
   if (box.value) box.value.scrollTop = 0;
 }
 
 // Reading further down, new lines arriving on top would push the text away: the view moves by
 // their height, so what is being read stays where it is. At the top it simply stays at the top.
+// Older lines are added at the bottom, below what is being read: nothing to shift then.
 let heightBefore = 0;
+let keepScroll = false;
 watch(visible, () => (heightBefore = box.value?.scrollHeight ?? 0), { flush: 'pre' });
 watch(visible, async () => {
+  const older = keepScroll;
+  keepScroll = false;
   await nextTick();
   const el = box.value;
-  if (!el) return;
+  if (!el || older) return;
   if (follow.value) el.scrollTop = 0;
   else el.scrollTop += el.scrollHeight - heightBefore;
 });
@@ -163,7 +263,7 @@ const fullTime = (line: LogLine) =>
           <component :is="paused ? Play : Pause" aria-hidden="true" />
         </Button>
         <Button size="icon" variant="ghost" :aria-label="t('common.copy')" :title="t('common.copy')" :disabled="visible.length === 0" @click="copyVisible"><Copy aria-hidden="true" /></Button>
-        <Button size="icon" variant="danger-ghost" :aria-label="t('common.clear')" :title="t('common.clear')" :disabled="lines.length === 0" @click="lines = []"><Trash2 aria-hidden="true" /></Button>
+        <Button size="icon" variant="danger-ghost" :aria-label="t('common.clear')" :title="t('common.clear')" :disabled="lines.length === 0" @click="resetLines"><Trash2 aria-hidden="true" /></Button>
       </div>
     </div>
 
@@ -185,6 +285,17 @@ const fullTime = (line: LogLine) =>
             <span class="col-span-2 [overflow-wrap:anywhere] whitespace-pre-wrap text-fg sm:col-span-1">{{ line.message }}</span>
           </template>
           <span v-else class="col-span-full [overflow-wrap:anywhere] whitespace-pre-wrap" :class="line.level ? levelText[line.level] : 'text-fg-muted'">{{ line.raw }}</span>
+        </div>
+        <div v-if="lines.length > 0" class="flex items-center gap-2 px-4 pt-2 pb-1 font-sans text-fg-subtle">
+          <template v-if="hasOlder">
+            <Loader2 v-if="loadingOlder" class="size-3.5 animate-spin" aria-hidden="true" />
+            <span v-if="loadingOlder">{{ t('gv.logs.loading_older') }}</span>
+            <template v-else>
+              <span v-if="olderFailed" class="text-danger-text">{{ t('gv.logs.older_failed') }}</span>
+              <Button size="sm" variant="ghost" @click="loadOlder"><History aria-hidden="true" />{{ t('gv.logs.load_older') }}</Button>
+            </template>
+          </template>
+          <span v-else class="italic">{{ t('gv.logs.start_of_log') }}</span>
         </div>
       </div>
       <Button v-if="!follow && visible.length > 0" size="sm" variant="primary" class="absolute top-4 right-4 shadow-pop" @click="jumpToNewest">

@@ -64,3 +64,19 @@ def test_parse_log_line_reads_the_utc_iso_time_of_the_live_log():
     parsed = parse_log_line("2026-11-15T08:45:36.123Z [INFO] [-] app.scanner.planner: Scan complete.")
     assert (parsed["timestamp"], parsed["logger"], parsed["message"]) == (
         "2026-11-15T08:45:36.123Z", "app.scanner.planner", "Scan complete.")
+
+
+@pytest.mark.asyncio
+async def test_log_history_pages_backwards_for_the_live_view(client, admin_token, monkeypatch):
+    calls = []
+    monkeypatch.setattr(logs.log_handler, "page", lambda before=None, limit=200: calls.append((before, limit)) or {"lines": [{"seq": 4, "line": "x"}], "more": True})
+    res = await client.get("/api/logs/history?before=5&limit=50", headers={"Authorization": f"Bearer {admin_token}"})
+    assert res.status_code == 200
+    assert res.json() == {"lines": [{"seq": 4, "line": "x"}], "more": True}
+    assert calls == [(5, 50)]
+
+
+@pytest.mark.asyncio
+async def test_log_history_needs_an_admin_and_a_sane_cursor(client, admin_token):
+    assert (await client.get("/api/logs/history")).status_code == 401
+    assert (await client.get("/api/logs/history?before=0", headers={"Authorization": f"Bearer {admin_token}"})).status_code == 422
