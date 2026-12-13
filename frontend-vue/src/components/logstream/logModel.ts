@@ -28,19 +28,20 @@ export interface RawLogLine {
   line: string;
 }
 
-/** A page of older lines, oldest first; `more` when the backend holds still older ones */
+/** A page of older lines, oldest first; `more` when the backend holds still older ones; `stream` names the backend run */
 export interface LogPage {
   lines: RawLogLine[];
   more: boolean;
+  stream?: string;
 }
 
 /** One message of /api/logs/ws: the newest lines at once when it opens, then every new line. */
-export type LogMessage = { kind: 'history'; lines: RawLogLine[]; more: boolean } | { kind: 'line'; line: RawLogLine };
+export type LogMessage = { kind: 'history'; lines: RawLogLine[]; more: boolean; stream: string | null } | { kind: 'line'; line: RawLogLine };
 
 export function parseLogMessage(data: string): LogMessage | null {
   try {
-    const msg = JSON.parse(data) as Partial<RawLogLine & { history: RawLogLine[]; more: boolean }>;
-    if (Array.isArray(msg.history)) return { kind: 'history', lines: msg.history, more: Boolean(msg.more) };
+    const msg = JSON.parse(data) as Partial<RawLogLine & { history: RawLogLine[]; more: boolean; stream: string }>;
+    if (Array.isArray(msg.history)) return { kind: 'history', lines: msg.history, more: Boolean(msg.more), stream: typeof msg.stream === 'string' ? msg.stream : null };
     if (typeof msg.seq === 'number' && typeof msg.line === 'string') return { kind: 'line', line: { seq: msg.seq, line: msg.line } };
   } catch {
     // not JSON: nothing this view understands

@@ -40,7 +40,8 @@ describe('logModel', () => {
   });
 
   it('reads the history the stream opens with as one message, and each new line after it', () => {
-    expect(parseLogMessage('{"history":[{"seq":1,"line":"a"}],"more":true}')).toEqual({ kind: 'history', lines: [{ seq: 1, line: 'a' }], more: true });
+    expect(parseLogMessage('{"history":[{"seq":1,"line":"a"}],"more":true}')).toEqual({ kind: 'history', lines: [{ seq: 1, line: 'a' }], more: true, stream: null });
+    expect(parseLogMessage('{"history":[],"more":false,"stream":"abc"}')).toMatchObject({ stream: 'abc' });
     expect(parseLogMessage('{"seq":7,"line":"b"}')).toEqual({ kind: 'line', line: { seq: 7, line: 'b' } });
     expect(parseLogMessage('2026-10-22 21:07:01,123 [INFO] [-] app: plain')).toBeNull();
     expect(parseLogMessage('{"other":1}')).toBeNull();

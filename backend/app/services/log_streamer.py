@@ -2,6 +2,7 @@ import asyncio
 import contextvars
 import itertools
 import json
+import uuid
 import logging
 from collections import deque
 from datetime import datetime, timezone
@@ -51,6 +52,8 @@ class LogStreamerHandler(logging.Handler):
         super().__init__()
         self.buffer: deque[tuple[int, str]] = deque(maxlen=capacity)
         self._seq = itertools.count(1)
+        # Sequence numbers start at 1 again after a restart: the view tells the runs apart by this
+        self.stream_id = uuid.uuid4().hex[:12]
         self.subscribers: Set[WebSocket] = set()
         self._loop = None
 
@@ -114,12 +117,14 @@ class LogStreamerHandler(logging.Handler):
 
     def get_history(self) -> list[str]:
         """Every buffered line, oldest first."""
-        return [msg for _, msg in self.buffer]
+        # list() first: a log call on another thread may append while this reads
+        return [msg for _, msg in list(self.buffer)]
 
     def page(self, before: int | None = None, limit: int = INITIAL_LINES) -> dict:
         """The newest ``limit`` lines older than sequence number ``before`` (all lines without it), oldest first.
 
-        ``more`` says whether the buffer still holds lines before the returned ones.
+        ``more`` says whether the buffer still holds lines before the returned ones; ``stream``
+        names this run of the backend, whose sequence numbers the cursor refers to.
         """
         entries = list(self.buffer)
         if before is not None:
@@ -128,6 +133,7 @@ class LogStreamerHandler(logging.Handler):
         return {
             "lines": [{"seq": seq, "line": msg} for seq, msg in chosen],
             "more": len(entries) > len(chosen),
+            "stream": self.stream_id,
         }
 
 # Global instance

@@ -544,7 +544,7 @@ async def logs_websocket(websocket: WebSocket):
     history = log_handler.page()
     log_handler.subscribe(websocket)
     try:
-        await websocket.send_text(json.dumps({"history": history["lines"], "more": history["more"]}))
+        await websocket.send_text(json.dumps({"history": history["lines"], "more": history["more"], "stream": history["stream"]}))
         while True:
             # Keep connection alive
             await websocket.receive_text()

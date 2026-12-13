@@ -87,4 +87,39 @@ describe('LogsView', () => {
     expect(shown(wrapper).at(-1)).toBe('81');
     expect(wrapper.findAll('button').some((b) => b.text().includes('Load older lines'))).toBe(false);
   });
+
+  it('keeps older lines read on demand when the next live line comes in', async () => {
+    vi.spyOn(api, 'getLogHistory').mockResolvedValue({ lines: range(1, 100), more: false, stream: 's1' });
+    const wrapper = await mountLogs();
+    FakeSocket.last!.send({ history: range(101, 600), more: true, stream: 's1' });
+    await nextFrame();
+    await wrapper.findAll('button').find((b) => b.text().includes('Load older lines'))!.trigger('click');
+    await flushPromises();
+    FakeSocket.last!.send(line(601));
+    await nextFrame();
+    expect(shown(wrapper)).toHaveLength(601);
+    expect(shown(wrapper).at(-1)).toBe('1');
+  });
+
+  it('starts over when the backend restarted, whose numbers mean other lines', async () => {
+    const wrapper = await mountLogs();
+    FakeSocket.last!.send({ history: range(1, 50), more: false, stream: 'old' });
+    await nextFrame();
+    FakeSocket.last!.send({ history: [{ seq: 1, line: '2026-11-15T09:00:00.000Z [INFO] [-] app.x: line 999' }], more: false, stream: 'new' });
+    await nextFrame();
+    expect(shown(wrapper)).toEqual(['999']);
+  });
+
+  it('does not bring back lines cleared while older ones were loading', async () => {
+    let answer: (page: { lines: { seq: number; line: string }[]; more: boolean }) => void = () => {};
+    vi.spyOn(api, 'getLogHistory').mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const wrapper = await mountLogs();
+    FakeSocket.last!.send({ history: range(101, 300), more: true, stream: 's1' });
+    await nextFrame();
+    await wrapper.findAll('button').find((b) => b.text().includes('Load older lines'))!.trigger('click');
+    await wrapper.find('button[aria-label="Clear"]').trigger('click');
+    answer({ lines: range(81, 100), more: true });
+    await flushPromises();
+    expect(shown(wrapper)).toEqual([]);
+  });
 });
