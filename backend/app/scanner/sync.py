@@ -181,14 +181,21 @@ def _is_lock_error(e: OperationalError) -> bool:
     return "locked" in error_msg or "busy" in error_msg
 
 
-async def commit_or_discard(db) -> str:
+async def commit_or_discard(db, telemetry_rows: list | None = None) -> str:
     """Commit once; returns 'ok', 'stale' or 'locked'.
+
+    ``telemetry_rows`` (rows of telemetry.db) are added only after the session's other changes
+    are flushed, so the transaction locks gravitylan.db before telemetry.db (lock order, see
+    app.database).
 
     A failed commit is rolled back, and the rollback discards every change the session held:
     committing again afterwards would commit nothing. Whoever gets 'locked' has to redo the
     work in a new session, or give it up. Other database errors are raised.
     """
     try:
+        if telemetry_rows:
+            await db.flush()
+            db.add_all(telemetry_rows)
         await db.commit()
         return "ok"
     except StaleDataError:

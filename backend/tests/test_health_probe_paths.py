@@ -135,7 +135,7 @@ async def test_a_pass_the_database_refuses_is_dropped_not_reported_as_saved(prob
     async def ping(ip, timeout):
         return 1.0
 
-    async def refused(db):
+    async def refused(db, telemetry_rows=None):
         await db.rollback()
         return outcome
 

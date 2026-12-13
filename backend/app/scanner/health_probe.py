@@ -252,8 +252,8 @@ async def run_health_probe_pass() -> int:
                     # since ICMP and all configured service TCP ports failed here, count the miss.
                     await register_miss(dev, db, offline_threshold)
 
-        db.add_all(samples_to_add)
-        outcome = await commit_or_discard(db)
+        # The samples go to telemetry.db after the state changes (lock order, see app.database)
+        outcome = await commit_or_discard(db, telemetry_rows=samples_to_add)
         if outcome != "ok":
             # The rollback dropped this pass's samples and state changes; the next pass probes again
             logger.warning("Health probe pass not saved (%s): %d samples dropped", outcome, len(samples_to_add))
