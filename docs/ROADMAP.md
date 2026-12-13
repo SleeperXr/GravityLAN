@@ -163,6 +163,24 @@ Not planned and not promised; collected so they do not slip into the feature fre
 - An event for "new open port".
 - Signed agent assets (see Phase 4; until then the SHA-256 check, plus image attestations once they ship in 0.9).
 - Further integrations (read-only Proxmox VE guest sync shipped in 0.8.0).
+- **Optional external PostgreSQL with a migration path** (wanted by Olli, 2026-12-13). SQLite stays the default:
+  one container, no setup, a backup is a copy of `data/`. PostgreSQL becomes a supported alternative for those who
+  want many writers at once without SQLite's single-writer locks, at the cost of a second container with its own
+  password, backups and upgrades. `GRAVITYLAN_DATABASE_URL` exists today but is untested beyond SQLite, and backup
+  export, restore and reset refuse external databases. What it takes:
+  - **Migration tool:** a one-shot command (container entrypoint or Settings action, with the app stopped for
+    writes) that copies both SQLite files, the inventory `gravitylan.db` and the measurement data in `telemetry.db`
+    (attached today as schema `telemetry`), into PostgreSQL. It checks row counts per table, resets sequences and
+    leaves the SQLite files untouched, so going back means removing the URL again.
+  - **Telemetry schema:** the measurement tables go into their own PostgreSQL schema `telemetry` (or the main
+    schema), and the code paths that assume an attached SQLite file (`ATTACH`, `PRAGMA`, the `sqlite_*` tables)
+    get a PostgreSQL equivalent or are skipped.
+  - **Backup, restore and reset** work on PostgreSQL too, or the docs say clearly what to use instead (for
+    example `pg_dump`).
+  - **Tests and rc-test:** CI runs the backend suite against a PostgreSQL service as well, and `rc-test` gets a
+    scenario that migrates a real-data copy and keeps an agent reporting.
+  - **Docs:** a compose example with a PostgreSQL container, and a note for Unraid users that SQLite is the
+    recommended choice for a typical homelab.
 
 ## Open questions
 
