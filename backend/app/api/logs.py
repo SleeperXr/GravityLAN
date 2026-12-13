@@ -57,3 +57,17 @@ async def get_logs(
             break
             
     return parsed_logs
+
+
+@router.get("/history", dependencies=[policy(scope="settings:read")])
+async def get_log_history(
+    before: int | None = Query(None, ge=1, description="Only lines older than this sequence number"),
+    limit: int = Query(200, ge=1, le=1000),
+    current_admin: str = Depends(get_current_admin),
+):
+    """Raw buffered lines for the live log view, oldest first, page by page backwards.
+
+    The view opens with the newest lines from /api/logs/ws and fetches older ones here with the
+    sequence number of the oldest line it holds; ``more`` says whether still older lines exist.
+    """
+    return log_handler.page(before=before, limit=limit)

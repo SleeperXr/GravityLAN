@@ -439,6 +439,8 @@ export const api = {
     const qs = query.toString();
     return request<import('../components/logstream/auditModel').AuditPage>(`/api/audit${qs ? `?${qs}` : ''}`);
   },
+  getLogHistory: (before: number, limit = 200) =>
+    request<import('../components/logstream/logModel').LogPage>(`/api/logs/history?before=${before}&limit=${limit}`),
   createApiToken: (name: string) => request<import('../types').ApiTokenCreated>('/api/auth/tokens', { method: 'POST', body: JSON.stringify({ name }) }),
   deleteApiToken: (id: number) => request<{ status: string; message: string }>(`/api/auth/tokens/${id}`, { method: 'DELETE' }),
 

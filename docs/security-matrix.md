@@ -147,6 +147,7 @@ check a credential of their own, named under *Notes*.
 | Method | Path | Session | Master | API token | Step-up | Answers | Notes |
 |---|---|---|---|---|---|---|---|
 | GET | `/api/logs` | yes | yes | `settings:read` | - | after setup |  |
+| GET | `/api/logs/history` | yes | yes | `settings:read` | - | after setup |  |
 | WebSocket | `/api/logs/ws` | yes | yes | `settings:read` | - | after setup |  |
 
 ## /api/network

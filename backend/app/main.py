@@ -534,15 +534,17 @@ async def health_check() -> dict:
 @app.websocket("/api/logs/ws", dependencies=[policy(scope="settings:read", channel="logs")])
 async def logs_websocket(websocket: WebSocket):
     """WebSocket endpoint for real-time backend log streaming with authentication."""
+    import json
     from app.services.log_streamer import log_handler
     await websocket.accept()
-    
-    # Send history first
-    for msg in log_handler.get_history():
-        await websocket.send_text(msg)
-    
+
+    # The newest lines in one message, so the view opens complete instead of building up line by
+    # line; older ones come from GET /api/logs/history. Snapshot and subscription happen without
+    # an await in between, so no line falls into a gap (the view merges by sequence number).
+    history = log_handler.page()
     log_handler.subscribe(websocket)
     try:
+        await websocket.send_text(json.dumps({"history": history["lines"], "more": history["more"]}))
         while True:
             # Keep connection alive
             await websocket.receive_text()

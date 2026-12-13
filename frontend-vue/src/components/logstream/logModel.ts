@@ -1,11 +1,12 @@
 /**
- * Backend log lines as streamed by /api/logs/ws, formatted by the backend as
+ * Backend log lines as streamed by /api/logs/ws (each with its sequence number), formatted by the backend as
  * `%(asctime)s [%(levelname)s] [%(correlation_id)s] %(name)s: %(message)s`, the time as ISO 8601
  * in UTC (`2026-11-15T08:45:36.123Z`) so the browser can show it in the chosen time zone.
  */
 export type LogLevel = 'debug' | 'info' | 'warning' | 'error';
 
 export interface LogLine {
+  /** The backend's sequence number: newer lines have higher ones */
   id: number;
   raw: string;
   /** The time as the backend wrote it */
@@ -18,7 +19,49 @@ export interface LogLine {
   message: string;
 }
 
+/** Lines kept while following the newest; older ones read on demand stay until the view is back on top */
 export const MAX_LINES = 500;
+
+/** A buffered line as /api/logs/ws and GET /api/logs/history send it */
+export interface RawLogLine {
+  seq: number;
+  line: string;
+}
+
+/** A page of older lines, oldest first; `more` when the backend holds still older ones */
+export interface LogPage {
+  lines: RawLogLine[];
+  more: boolean;
+}
+
+/** One message of /api/logs/ws: the newest lines at once when it opens, then every new line. */
+export type LogMessage = { kind: 'history'; lines: RawLogLine[]; more: boolean } | { kind: 'line'; line: RawLogLine };
+
+export function parseLogMessage(data: string): LogMessage | null {
+  try {
+    const msg = JSON.parse(data) as Partial<RawLogLine & { history: RawLogLine[]; more: boolean }>;
+    if (Array.isArray(msg.history)) return { kind: 'history', lines: msg.history, more: Boolean(msg.more) };
+    if (typeof msg.seq === 'number' && typeof msg.line === 'string') return { kind: 'line', line: { seq: msg.seq, line: msg.line } };
+  } catch {
+    // not JSON: nothing this view understands
+  }
+  return null;
+}
+
+/**
+ * Lines in time order (oldest first) with the new ones added where they belong; a line the view
+ * already has (history overlapping the live stream, a reconnect) is not added twice.
+ */
+export function mergeLines(current: LogLine[], incoming: RawLogLine[]): LogLine[] {
+  if (incoming.length === 0) return current;
+  const known = new Set(current.map((line) => line.id));
+  const fresh = incoming.filter((entry) => !known.has(entry.seq) && (known.add(entry.seq), true)).map((entry) => parseLogLine(entry.line, entry.seq));
+  if (fresh.length === 0) return current;
+  const last = current.length > 0 ? current[current.length - 1].id : -Infinity;
+  // The usual case, new lines after the last one, needs no sort
+  if (fresh.every((line, i) => line.id > (i === 0 ? last : fresh[i - 1].id))) return [...current, ...fresh];
+  return [...current, ...fresh].sort((a, b) => a.id - b.id);
+}
 
 const LINE = /^(\d{4}-\d{2}-\d{2}[T ][\d:,.]+(?:Z|[+-]\d{2}:?\d{2})?) \[(\w+)\] \[([^\]]*)\] ([^:\s]+): ([\s\S]*)$/;
 

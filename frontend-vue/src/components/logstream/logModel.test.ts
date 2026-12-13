@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countLevels, filterLogs, parseLogLine, parseLogTime } from './logModel';
+import { countLevels, filterLogs, mergeLines, parseLogLine, parseLogMessage, parseLogTime } from './logModel';
 
 const line = (level: string, msg: string, n = 1) => parseLogLine(`2026-10-22 21:07:01,123 [${level}] [-] app.scanner: ${msg}`, n);
 
@@ -37,5 +37,27 @@ describe('logModel', () => {
     expect(filterLogs(lines, 'all', 'SCAN ').map((l) => l.id)).toEqual([1, 2, 3]);
     expect(filterLogs(lines, 'all', 'Slow').map((l) => l.id)).toEqual([2]);
     expect(countLevels(lines)).toEqual({ warning: 1, error: 1 });
+  });
+
+  it('reads the history the stream opens with as one message, and each new line after it', () => {
+    expect(parseLogMessage('{"history":[{"seq":1,"line":"a"}],"more":true}')).toEqual({ kind: 'history', lines: [{ seq: 1, line: 'a' }], more: true });
+    expect(parseLogMessage('{"seq":7,"line":"b"}')).toEqual({ kind: 'line', line: { seq: 7, line: 'b' } });
+    expect(parseLogMessage('2026-10-22 21:07:01,123 [INFO] [-] app: plain')).toBeNull();
+    expect(parseLogMessage('{"other":1}')).toBeNull();
+  });
+
+  it('merges lines in time order without doubles, wherever they come from', () => {
+    const raw = (seq: number) => ({ seq, line: `2026-11-15T08:45:${String(seq).padStart(2, '0')}.000Z [INFO] [-] app.x: line ${seq}` });
+    let lines = mergeLines([], [raw(5), raw(6)]);
+    // A live line that came in while the history was on its way, then the history overlapping it
+    lines = mergeLines(lines, [raw(7)]);
+    lines = mergeLines(lines, [raw(6), raw(7), raw(8)]);
+    expect(lines.map((l) => l.id)).toEqual([5, 6, 7, 8]);
+    // Older lines read on demand go before the oldest
+    lines = mergeLines(lines, [raw(3), raw(4)]);
+    expect(lines.map((l) => l.id)).toEqual([3, 4, 5, 6, 7, 8]);
+    expect(lines[0].message).toBe('line 3');
+    // Nothing new: the same list, so nothing re-renders
+    expect(mergeLines(lines, [raw(4)])).toBe(lines);
   });
 });
