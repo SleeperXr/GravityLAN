@@ -125,6 +125,23 @@ async def add_duplicate_answers(hosts: list[dict], cancel_event: asyncio.Event |
         return 0
 
 
+def _mark_verified(entries: list[dict], documented_mac: str) -> None:
+    """Only the documented MAC answered: its entries are verified at layer 2."""
+    for h in entries:
+        if normalise_mac(h.get("mac")) == documented_mac:
+            h["l2_verified"] = True
+
+
+async def _append_foreign_macs(hosts: list[dict], ip: str, macs: set[str], entries: list[dict]) -> int:
+    """Add an l2_duplicate entry for each MAC that answered at ``ip`` and the scan did not list; returns how many."""
+    known = {normalise_mac(h.get("mac")) for h in entries if is_usable_mac(h.get("mac"))}
+    new_macs = sorted(macs - known)
+    for mac in new_macs:
+        vendor = await asyncio.to_thread(get_vendor, mac)
+        hosts.append({"ip": ip, "mac": mac, "hostname": None, "vendor": vendor, "l2_duplicate": True})
+    return len(new_macs)
+
+
 async def _add_duplicate_answers(hosts: list[dict], cancel_event: asyncio.Event | None) -> int:
     if not arping_path():
         return 0
@@ -142,15 +159,9 @@ async def _add_duplicate_answers(hosts: list[dict], cancel_event: asyncio.Event 
             continue  # quiet this time: proves nothing either way
         entries = [h for h in hosts if h.get("ip") == ip]
         if macs == {documented[ip]}:
-            for h in entries:
-                if normalise_mac(h.get("mac")) == documented[ip]:
-                    h["l2_verified"] = True
-            continue
-        known = {normalise_mac(h.get("mac")) for h in entries if is_usable_mac(h.get("mac"))}
-        for mac in sorted(macs - known):
-            vendor = await asyncio.to_thread(get_vendor, mac)
-            hosts.append({"ip": ip, "mac": mac, "hostname": None, "vendor": vendor, "l2_duplicate": True})
-            added += 1
+            _mark_verified(entries, documented[ip])
+        else:
+            added += await _append_foreign_macs(hosts, ip, macs, entries)
     if added:
         logger.info("Scan: arping heard %d further MAC(s) at monitored addresses", added)
     return added
