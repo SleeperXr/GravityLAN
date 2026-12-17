@@ -38,16 +38,26 @@ async def _check_placement(
     span = _span(unit, height)
     if min(span) < 1 or max(span) > rack.units:
         raise HTTPException(status_code=422, detail="The item does not fit inside the rack")
+    taken_by = await _occupant(db, rack_id, span, exclude_item_id, exclude_device_id)
+    if taken_by is not None:
+        raise HTTPException(status_code=409, detail=f"Unit already taken by {taken_by}")
+
+
+async def _occupant(
+    db: AsyncSession, rack_id: int, span: set[int], exclude_item_id: int | None, exclude_device_id: int | None,
+) -> str | None:
+    """The name of a device or item (other than the excluded ones) that already uses a unit of ``span``."""
     devices = (
         await db.execute(select(DeviceModel).where(DeviceModel.rack_id == rack_id, DeviceModel.rack_unit.is_not(None)))
     ).scalars().all()
     for device in devices:
         if device.id != exclude_device_id and _span(device.rack_unit, device.rack_height or 1) & span:
-            raise HTTPException(status_code=409, detail=f"Unit already taken by {device.display_name or device.ip}")
+            return device.display_name or device.ip
     items = (await db.execute(select(RackItem).where(RackItem.rack_id == rack_id, RackItem.rack_unit.is_not(None)))).scalars().all()
     for item in items:
         if item.id != exclude_item_id and _span(item.rack_unit, item.rack_height) & span:
-            raise HTTPException(status_code=409, detail=f"Unit already taken by {item.name}")
+            return item.name
+    return None
 
 
 async def _cabled_port_ids(db: AsyncSession, port_ids: list[int]) -> set[int]:

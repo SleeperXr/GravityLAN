@@ -182,23 +182,35 @@ def _validate_orbit_visibility(value: str) -> None:
 _TOUR_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
 
+def _is_tour_version(version) -> bool:
+    """A small whole number (a bool is no version)."""
+    return isinstance(version, int) and not isinstance(version, bool) and 0 <= version <= 999
+
+
+def _is_seen_map(seen) -> bool:
+    """At most 64 entries of tour id -> version."""
+    return isinstance(seen, dict) and len(seen) <= 64 and all(
+        isinstance(key, str) and _TOUR_ID_RE.match(key) and _is_tour_version(version)
+        for key, version in seen.items()
+    )
+
+
+def _is_tour_state(parsed) -> bool:
+    """Whether a parsed value has the tour state's shape."""
+    if not isinstance(parsed, dict) or not set(parsed) <= {"off", "seen"}:
+        return False
+    if "off" in parsed and not isinstance(parsed["off"], bool):
+        return False
+    return "seen" not in parsed or _is_seen_map(parsed["seen"])
+
+
 def _validate_tours(value: str) -> None:
     """Page tour state: {"off": bool, "seen": {"<tour id>": <version>}} with small whole versions."""
     try:
         parsed = json.loads(value)
     except ValueError:
         parsed = None
-    valid = isinstance(parsed, dict) and set(parsed) <= {"off", "seen"}
-    if valid and "off" in parsed:
-        valid = isinstance(parsed["off"], bool)
-    if valid and "seen" in parsed:
-        seen = parsed["seen"]
-        valid = isinstance(seen, dict) and len(seen) <= 64 and all(
-            isinstance(key, str) and _TOUR_ID_RE.match(key)
-            and isinstance(version, int) and not isinstance(version, bool) and 0 <= version <= 999
-            for key, version in seen.items()
-        )
-    if not valid:
+    if not _is_tour_state(parsed):
         raise HTTPException(
             status_code=400,
             detail='Invalid tour state: expected {"off": true|false, "seen": {"<tour id>": <version>}}.'
