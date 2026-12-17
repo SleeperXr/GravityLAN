@@ -49,6 +49,34 @@ def is_ppk(text: str) -> bool:
     return text.lstrip().startswith(PPK_MARKER)
 
 
+def _decrypt_private(
+    version: int, headers: dict[str, str], private_blob: bytes, passphrase: Optional[str],
+) -> tuple[bytes, bytes]:
+    """Decrypt an aes256-cbc private blob; returns (plain private blob, MAC key)."""
+    if not passphrase:
+        raise PpkPassphraseRequired("This PuTTY key is encrypted: enter its passphrase.")
+    secret = passphrase.encode("utf-8")
+    if version == 2:
+        cipher_key, iv, mac_key = _derive_v2(secret)
+    else:
+        cipher_key, iv, mac_key = _derive_v3(secret, headers)
+    if len(private_blob) % 16:
+        raise PpkError("PuTTY key is corrupt (private data length).")
+    decryptor = Cipher(algorithms.AES(cipher_key), modes.CBC(iv)).decryptor()
+    return decryptor.update(private_blob) + decryptor.finalize(), mac_key
+
+
+def _verify_mac(version: int, mac_key: bytes, mac_data: bytes, private_mac: str, *, encrypted: bool) -> None:
+    """Check the key file's Private-MAC; a mismatch on an encrypted key means a wrong passphrase."""
+    digest = hashlib.sha1 if version == 2 else hashlib.sha256
+    expected = hmac.new(mac_key, mac_data, digest).hexdigest()
+    if hmac.compare_digest(expected, private_mac.lower()):
+        return
+    if encrypted:
+        raise PpkPassphraseRequired("Wrong passphrase for this PuTTY key.")
+    raise PpkError("PuTTY key is corrupt (checksum mismatch).")
+
+
 def ppk_to_openssh(text: str, passphrase: Optional[str] = None) -> str:
     """Convert a .ppk key (format 2 or 3) to an unencrypted OpenSSH private key."""
     version, algorithm, headers, public_blob, private_blob = _parse(text)
@@ -58,17 +86,7 @@ def ppk_to_openssh(text: str, passphrase: Optional[str] = None) -> str:
     if encryption == "none":
         mac_key = _mac_key_v2(b"") if version == 2 else b""
     elif encryption == "aes256-cbc":
-        if not passphrase:
-            raise PpkPassphraseRequired("This PuTTY key is encrypted: enter its passphrase.")
-        secret = passphrase.encode("utf-8")
-        if version == 2:
-            cipher_key, iv, mac_key = _derive_v2(secret)
-        else:
-            cipher_key, iv, mac_key = _derive_v3(secret, headers)
-        if len(private_blob) % 16:
-            raise PpkError("PuTTY key is corrupt (private data length).")
-        decryptor = Cipher(algorithms.AES(cipher_key), modes.CBC(iv)).decryptor()
-        private_blob = decryptor.update(private_blob) + decryptor.finalize()
+        private_blob, mac_key = _decrypt_private(version, headers, private_blob, passphrase)
     else:
         raise PpkError(f"PuTTY key uses unsupported encryption '{encryption}'.")
 
@@ -76,12 +94,7 @@ def ppk_to_openssh(text: str, passphrase: Optional[str] = None) -> str:
         _ssh_string(part)
         for part in (algorithm.encode(), encryption.encode(), comment.encode("utf-8"), public_blob, private_blob)
     )
-    digest = hashlib.sha1 if version == 2 else hashlib.sha256
-    expected = hmac.new(mac_key, mac_data, digest).hexdigest()
-    if not hmac.compare_digest(expected, headers.get("Private-MAC", "").lower()):
-        if encryption != "none":
-            raise PpkPassphraseRequired("Wrong passphrase for this PuTTY key.")
-        raise PpkError("PuTTY key is corrupt (checksum mismatch).")
+    _verify_mac(version, mac_key, mac_data, headers.get("Private-MAC", ""), encrypted=encryption != "none")
 
     key = _build_key(algorithm, public_blob, private_blob)
     return key.private_bytes(
@@ -93,14 +106,8 @@ def ppk_to_openssh(text: str, passphrase: Optional[str] = None) -> str:
 
 # --- file format --------------------------------------------------------------
 
-def _parse(text: str) -> tuple[int, str, dict[str, str], bytes, bytes]:
-    lines = [line.strip() for line in text.strip().splitlines()]
-    first = lines[0] if lines else ""
-    marker, _, algorithm = first.partition(":")
-    version_text = marker[len(PPK_MARKER):]
-    if not marker.startswith(PPK_MARKER) or version_text not in ("2", "3"):
-        raise PpkError("Unsupported PuTTY key format: only PPK version 2 and 3 can be read.")
-
+def _read_fields(lines: list[str]) -> tuple[dict[str, str], dict[str, bytes]]:
+    """The "Name: value" headers after the first line, with the Public/Private-Lines blocks decoded."""
     headers: dict[str, str] = {}
     blobs: dict[str, bytes] = {}
     i = 1
@@ -111,15 +118,31 @@ def _parse(text: str) -> tuple[int, str, dict[str, str], bytes, bytes]:
             continue
         name, value = name.strip(), value.strip()
         if name in ("Public-Lines", "Private-Lines"):
-            try:
-                count = int(value)
-                blobs[name] = base64.b64decode("".join(lines[i:i + count]), validate=True)
-            except ValueError as exc:
-                raise PpkError("PuTTY key is corrupt (base64 data).") from exc
+            blobs[name], count = _decode_block(lines, i, value)
             i += count
         else:
             headers[name] = value
+    return headers, blobs
 
+
+def _decode_block(lines: list[str], start: int, count_text: str) -> tuple[bytes, int]:
+    """The base64 block of ``count_text`` lines from ``start``; (data, line count)."""
+    try:
+        count = int(count_text)
+        return base64.b64decode("".join(lines[start:start + count]), validate=True), count
+    except ValueError as exc:
+        raise PpkError("PuTTY key is corrupt (base64 data).") from exc
+
+
+def _parse(text: str) -> tuple[int, str, dict[str, str], bytes, bytes]:
+    lines = [line.strip() for line in text.strip().splitlines()]
+    first = lines[0] if lines else ""
+    marker, _, algorithm = first.partition(":")
+    version_text = marker[len(PPK_MARKER):]
+    if not marker.startswith(PPK_MARKER) or version_text not in ("2", "3"):
+        raise PpkError("Unsupported PuTTY key format: only PPK version 2 and 3 can be read.")
+
+    headers, blobs = _read_fields(lines)
     if "Public-Lines" not in blobs or "Private-Lines" not in blobs or "Private-MAC" not in headers:
         raise PpkError("PuTTY key is incomplete.")
     return int(version_text), algorithm.strip(), headers, blobs["Public-Lines"], blobs["Private-Lines"]
