@@ -29,83 +29,65 @@ async def list_notifications(
     current_admin: str = Depends(get_current_admin)
 ) -> list[NotificationResponse]:
     """Retrieve dynamic notifications aggregated from system history logs with filtering support."""
-    query = select(DeviceHistory).options(
+    query = _filtered_history(select(DeviceHistory).options(
         selectinload(DeviceHistory.device),
         selectinload(DeviceHistory.service)
-    )
+    ), since, unread, device_id)
+    query = query.order_by(DeviceHistory.timestamp.desc()).limit(limit)
 
-    if unread is True:
-        query = query.where(DeviceHistory.read == False)
-    elif unread is False:
-        query = query.where(DeviceHistory.read == True)
+    result = await db.execute(query)
+    return [_to_notification(h) for h in result.scalars().all()]
 
+
+def _filtered_history(query, since: datetime | None, unread: bool | None, device_id: int | None):
+    """Apply the read state, device and time filters of the notification list."""
+    if unread is not None:
+        query = query.where(DeviceHistory.read == (not unread))
     if device_id is not None:
         query = query.where(DeviceHistory.device_id == device_id)
-
     if since is not None:
         if since.tzinfo is None:
             since = since.replace(tzinfo=timezone.utc)
         query = query.where(DeviceHistory.timestamp >= since)
+    return query
 
-    query = query.order_by(DeviceHistory.timestamp.desc()).limit(limit)
 
-    result = await db.execute(query)
-    history_entries = result.scalars().all()
+# (title, severity, type) per history status
+_SERVICE_UP = ("🟢 Service online", "success", "service_up")
+_SERVICE_DOWN = ("⚠️ Service ausgefallen", "error", "service_down")
+_DEVICE_EVENTS = {
+    "online": ("🟢 Gerät online", "success", "device_online"),
+    "up": ("🟢 Gerät online", "success", "device_online"),
+    "offline": ("🔴 Gerät offline", "warning", "device_offline"),
+    "down": ("🔴 Gerät offline", "warning", "device_offline"),
+    "ip_changed": ("📡 IP-Adresse geändert", "info", "ip_changed"),
+    "mac_conflict": ("⚠️ IP-/MAC-Konflikt", "warning", "mac_conflict"),
+    "new_device": ("✨ Neues Gerät", "info", "new_device"),
+}
+_UNKNOWN_EVENT = ("System-Ereignis", "info", "unknown")
 
-    notifications = []
-    for h in history_entries:
-        if h.service_id:
-            if h.status in ("up", "online"):
-                title = "🟢 Service online"
-                severity = "success"
-                event_type = "service_up"
-            else:
-                title = "⚠️ Service ausgefallen"
-                severity = "error"
-                event_type = "service_down"
-        else:
-            if h.status in ("online", "up"):
-                title = "🟢 Gerät online"
-                severity = "success"
-                event_type = "device_online"
-            elif h.status in ("offline", "down"):
-                title = "🔴 Gerät offline"
-                severity = "warning"
-                event_type = "device_offline"
-            elif h.status == "ip_changed":
-                title = "📡 IP-Adresse geändert"
-                severity = "info"
-                event_type = "ip_changed"
-            elif h.status == "mac_conflict":
-                title = "⚠️ IP-/MAC-Konflikt"
-                severity = "warning"
-                event_type = "mac_conflict"
-            elif h.status == "new_device":
-                title = "✨ Neues Gerät"
-                severity = "info"
-                event_type = "new_device"
-            else:
-                title = "System-Ereignis"
-                severity = "info"
-                event_type = "unknown"
 
-        dev_name = h.device.display_name or h.device.ip if h.device else f"Device #{h.device_id}"
-        msg = h.message or f"{dev_name} is now {h.status}"
+def _event_kind(h: DeviceHistory) -> tuple[str, str, str]:
+    """(title, severity, type) of a history entry."""
+    if h.service_id:
+        return _SERVICE_UP if h.status in ("up", "online") else _SERVICE_DOWN
+    return _DEVICE_EVENTS.get(h.status, _UNKNOWN_EVENT)
 
-        notifications.append(
-            NotificationResponse(
-                id=h.id,
-                title=title,
-                message=msg,
-                read=bool(getattr(h, "read", False)),
-                timestamp=h.timestamp,
-                type=event_type,
-                severity=severity,
-                device_id=h.device_id
-            )
-        )
 
-    return notifications
+def _to_notification(h: DeviceHistory) -> NotificationResponse:
+    """One notification built from a history entry."""
+    title, severity, event_type = _event_kind(h)
+    dev_name = h.device.display_name or h.device.ip if h.device else f"Device #{h.device_id}"
+    return NotificationResponse(
+        id=h.id,
+        title=title,
+        message=h.message or f"{dev_name} is now {h.status}",
+        read=bool(getattr(h, "read", False)),
+        timestamp=h.timestamp,
+        type=event_type,
+        severity=severity,
+        device_id=h.device_id
+    )
 
 
 @router.post("/{notification_id}/read", dependencies=[policy(scope="devices:write")])
