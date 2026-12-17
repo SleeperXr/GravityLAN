@@ -150,6 +150,25 @@ async def _cleanup_discovered_hosts(db, subnets: list[str], all_alive_ips: set):
             host.is_online = False
 
 
+def _scan_verdict(
+    dev: Device, subnets: list[str], all_alive_ips: set, frozen_ids: set, alive_macs_by_ip: dict[str, set[str]],
+) -> str:
+    """What the scan says about an online device: "seen", "missing" (needs a TCP check) or "skip"."""
+    if not _ip_in_any_subnet(dev.ip, subnets) or dev.id in frozen_ids:
+        return "skip"
+    if any(macs_differ(dev.mac, m) for m in alive_macs_by_ip.get(dev.ip, ())):
+        # Another valid MAC answered at dev.ip in this scan: stay neutral (no register_seen,
+        # no TCP fallback against the foreign host, and no register_miss solely for the conflict).
+        return "skip"
+    if dev.ip in all_alive_ips:
+        return "seen"
+    # Skipping: Devices with configured services are handled by the
+    # Dashboard scanner (TCP port + ICMP hybrid check). Marking them
+    # offline here based on a single missed ping causes false positives
+    # on devices with a busy management CPU (e.g. UniFi switches).
+    return "skip" if dev.services else "missing"
+
+
 async def _cleanup_devices(
     db, subnets: list[str], all_alive_ips: set, offline_threshold: int = DEFAULT_OFFLINE_THRESHOLD,
     alive_macs_by_ip: dict[str, set[str]] | None = None,
@@ -162,23 +181,11 @@ async def _cleanup_devices(
     frozen_ids = await open_conflict_device_ids(db, [dev.id for dev in devices])
     missing = []
     for dev in devices:
-        if not _ip_in_any_subnet(dev.ip, subnets) or dev.id in frozen_ids:
-            continue
-        if alive_macs_by_ip and any(macs_differ(dev.mac, m) for m in alive_macs_by_ip.get(dev.ip, ())):
-            # Another valid MAC answered at dev.ip in this scan: stay neutral (no register_seen,
-            # no TCP fallback against the foreign host, and no register_miss solely for the conflict).
-            continue
-        if dev.ip in all_alive_ips:
+        verdict = _scan_verdict(dev, subnets, all_alive_ips, frozen_ids, alive_macs_by_ip or {})
+        if verdict == "seen":
             register_seen(dev)
-            continue
-
-        # Skipping: Devices with configured services are handled by the
-        # Dashboard scanner (TCP port + ICMP hybrid check). Marking them
-        # offline here based on a single missed ping causes false positives
-        # on devices with a busy management CPU (e.g. UniFi switches).
-        if dev.services:
-            continue
-        missing.append(dev)
+        elif verdict == "missing":
+            missing.append(dev)
 
     # ICMP/ARP silence alone is no proof of absence (e.g. ipvlan containers
     # on Unraid), so try a TCP handshake before counting the miss.
@@ -234,6 +241,27 @@ class _TurboSeen:
 turbo_seen = _TurboSeen()
 
 
+def _in_allowed(ip: str, allowed_nets: list) -> bool:
+    """Whether an ARP entry's IPv4 address lies in one of the allowed networks."""
+    try:
+        ip_obj = ipaddress.IPv4Address(ip)
+    except (ValueError, OSError):
+        logger.debug(f"Planner: Skipping invalid ARP entry {ip}")
+        return False
+    return any(ip_obj in net for net in allowed_nets)
+
+
+def _arp_hosts_in(allowed_nets: list) -> list[dict]:
+    """The fresh local ARP entries with a real MAC inside the allowed networks."""
+    arp_hosts = get_local_arp_table()
+    for stale_ip in get_linux_stale_ips():
+        arp_hosts.pop(stale_ip, None)
+    return [
+        {"ip": ip, "mac": mac} for ip, mac in arp_hosts.items()
+        if mac and mac != "00:00:00:00:00:00" and _in_allowed(ip, allowed_nets)
+    ]
+
+
 async def run_arp_only_scan():
     """
     Extremely fast scan that only looks at the local ARP table.
@@ -245,22 +273,7 @@ async def run_arp_only_scan():
     async with async_session() as db:
         allowed_nets = await _load_allowed_networks(db)
 
-    arp_hosts = get_local_arp_table()
-    for stale_ip in get_linux_stale_ips():
-        arp_hosts.pop(stale_ip, None)
-    hosts_to_sync = []
-
-    for ip, mac in arp_hosts.items():
-        if not mac or mac == "00:00:00:00:00:00":
-            continue
-
-        try:
-            ip_obj = ipaddress.IPv4Address(ip)
-            if any(ip_obj in net for net in allowed_nets):
-                hosts_to_sync.append({"ip": ip, "mac": mac})
-        except (ValueError, OSError):
-            logger.debug(f"Planner: Skipping invalid ARP entry {ip}")
-
+    hosts_to_sync = _arp_hosts_in(allowed_nets)
     now = time.monotonic()
     due = turbo_seen.due(hosts_to_sync, now)
     if due:
@@ -293,16 +306,15 @@ async def _scan_and_resolve_subnet(
     subnet: str, dns_server: str | None, progress_callback=None, cancel_event: asyncio.Event | None = None
 ) -> list[dict]:
     """Fast discovery (ARP+Ping), MAC resolution, and DNS hostname resolution for one subnet."""
-    if progress_callback:
-        await progress_callback(f"Scanner: Scanning {subnet} (ARP + Ping)...")
+    say = progress_callback or _no_progress
+    await say(f"Scanner: Scanning {subnet} (ARP + Ping)...")
 
     # 1. Fast Discovery (Nmap -sn -PR -PE)
     alive_hosts = await _scan_subnet_alive_hosts(subnet, dns_server, cancel_event)
     if _cancelled(cancel_event):
         return alive_hosts
 
-    if progress_callback:
-        await progress_callback(f"Scanner: Found {len(alive_hosts)} active hosts. Resolving MACs...")
+    await say(f"Scanner: Found {len(alive_hosts)} active hosts. Resolving MACs...")
 
     # 2. MAC Resolution & Batch Sync (scoped to this subnet's target IPs)
     try:
@@ -316,8 +328,7 @@ async def _scan_and_resolve_subnet(
     # 2b. Names nmap's reverse DNS missed: NetBIOS, mDNS, OS resolver, ping -a
     nameless = [h for h in resolved_hosts if is_ip_like(h.get("hostname"))]
     if nameless:
-        if progress_callback:
-            await progress_callback(f"Scanner: Resolving names of {len(nameless)} hosts...")
+        await say(f"Scanner: Resolving names of {len(nameless)} hosts...")
         await resolve_hostnames(nameless, dns_server=dns_server, max_concurrent=10, cancel_event=cancel_event)
 
     return resolved_hosts
@@ -358,6 +369,74 @@ def _cancelled(cancel_event: asyncio.Event | None) -> bool:
     return bool(cancel_event and cancel_event.is_set())
 
 
+class _ScanTally:
+    """Hosts found so far: their addresses, the MACs that answered at each, and the count."""
+
+    def __init__(self) -> None:
+        self.total_found = 0
+        self.all_alive_ips: set = set()
+        self.alive_macs_by_ip: dict[str, set[str]] = {}
+
+    def add(self, resolved_hosts: list[dict]) -> None:
+        for ip, macs in collect_usable_macs_by_ip(resolved_hosts).items():
+            self.alive_macs_by_ip.setdefault(ip, set()).update(macs)
+        for h in resolved_hosts:
+            # A second box at one address (l2_duplicates) is one more entry, not one more host
+            if h["ip"] not in self.all_alive_ips:
+                self.total_found += 1
+            self.all_alive_ips.add(h["ip"])
+
+
+async def _announce_skipped(skipped: list[str], say) -> None:
+    """Log and report each subnet the scan leaves out, with the reason."""
+    for subnet in skipped:
+        reason = _skip_reason(subnet)
+        logger.warning("Planner: Skipping subnet %s: %s", subnet, reason)
+        await say(f"Scanner: Skipping {subnet}: {reason}")
+
+
+async def _drop_unscannable(subnets: list[str], progress_callback) -> tuple[list[str], list[str], dict[str, int]]:
+    """Leave out subnets the scan cannot sweep; returns (subnets, valid subnets, target count per subnet).
+
+    A subnet the scan cannot sweep (larger than a /16, or not IPv4) is said so in the scan's own
+    progress, not just the server log, and stays out of the offline cleanup: nothing in it was looked at.
+    Link-local (169.254.x) subnets are never scanned.
+    """
+    valid_subnets = [s for s in subnets if not s.startswith("169.254.")]
+    targets = {s: _target_count(s) for s in valid_subnets}
+    skipped = [s for s in valid_subnets if targets[s] == 0]
+    await _announce_skipped(skipped, progress_callback or _no_progress)
+    return (
+        [s for s in subnets if s not in skipped],
+        [s for s in valid_subnets if s not in skipped],
+        targets,
+    )
+
+
+async def _scan_subnet_into(
+    subnet: str, dns_server: str | None, tally: _ScanTally, progress_callback, cancel_event
+) -> None:
+    """Scan one subnet, save what answered and add it to the tally."""
+    from app.scanner.sync import sync_hosts_batch
+
+    resolved_hosts = await _scan_and_resolve_subnet(subnet, dns_server, progress_callback, cancel_event)
+    if not resolved_hosts:
+        return
+    await sync_hosts_batch(resolved_hosts, is_planner_scan=True)
+    tally.add(resolved_hosts)
+    if progress_callback:
+        await progress_callback("EVENT:RELOAD_DEVICES")
+
+
+def _stop_cancelled_scan(total_found: int) -> None:
+    """Refresh the caches for the hosts found so far and raise ScanCancelled."""
+    logger.info("Planner: Scan cancelled after %d hosts; no offline cleanup", total_found)
+    discovery_cache.invalidate()
+    dashboard_cache.invalidate_all()
+    topology_cache.invalidate()
+    raise ScanCancelled(total_found)
+
+
 async def run_planner_scan(
     subnets: list[str], progress_callback=None, hosts_callback=None, announce: bool = True,
     cancel_event: asyncio.Event | None = None,
@@ -379,71 +458,37 @@ async def run_planner_scan(
     # Sync local Docker containers first
     await _sync_local_docker_containers()
 
-    total_found = 0
-    all_alive_ips = set()
-    alive_macs_by_ip: dict[str, set[str]] = {}
-    from app.scanner.sync import sync_hosts_batch
-
-    valid_subnets = [s for s in subnets if not s.startswith("169.254.")]
-    targets = {s: _target_count(s) for s in valid_subnets}
-    # A subnet the scan cannot sweep (larger than a /16, or not IPv4) is said so in the scan's own
-    # progress, not just the server log, and stays out of the offline cleanup: nothing in it was looked at
-    skipped = [s for s in valid_subnets if targets[s] == 0]
-    for subnet in skipped:
-        reason = _skip_reason(subnet)
-        logger.warning("Planner: Skipping subnet %s: %s", subnet, reason)
-        if progress_callback:
-            await progress_callback(f"Scanner: Skipping {subnet}: {reason}")
-    subnets = [s for s in subnets if s not in skipped]
-    valid_subnets = [s for s in valid_subnets if s not in skipped]
+    subnets, valid_subnets, targets = await _drop_unscannable(subnets, progress_callback)
     hosts_total = sum(targets.values())
     hosts_scanned = 0
-
+    tally = _ScanTally()
     dns_servers = await _get_subnet_dns_servers(valid_subnets)
+    report = hosts_callback or _no_progress
 
     for subnet in subnets:
         if _cancelled(cancel_event):
             break
         if subnet.startswith("169.254."):
             continue
-
-        if hosts_callback:
-            await hosts_callback(subnet, hosts_scanned, hosts_total)
-
-        dns_server = dns_servers.get(subnet)
-        resolved_hosts = await _scan_and_resolve_subnet(subnet, dns_server, progress_callback, cancel_event)
-
-        if resolved_hosts:
-            await sync_hosts_batch(resolved_hosts, is_planner_scan=True)
-            for ip, macs in collect_usable_macs_by_ip(resolved_hosts).items():
-                alive_macs_by_ip.setdefault(ip, set()).update(macs)
-            for h in resolved_hosts:
-                # A second box at one address (l2_duplicates) is one more entry, not one more host
-                if h["ip"] not in all_alive_ips:
-                    total_found += 1
-                all_alive_ips.add(h["ip"])
-
-            if progress_callback:
-                await progress_callback("EVENT:RELOAD_DEVICES")
-
+        await report(subnet, hosts_scanned, hosts_total)
+        await _scan_subnet_into(subnet, dns_servers.get(subnet), tally, progress_callback, cancel_event)
         hosts_scanned += targets.get(subnet, 0)
-        if hosts_callback:
-            await hosts_callback(subnet, hosts_scanned, hosts_total)
+        await report(subnet, hosts_scanned, hosts_total)
 
     if _cancelled(cancel_event):
-        logger.info("Planner: Scan cancelled after %d hosts; no offline cleanup", total_found)
-        discovery_cache.invalidate()
-        dashboard_cache.invalidate_all()
-        topology_cache.invalidate()
-        raise ScanCancelled(total_found)
+        _stop_cancelled_scan(tally.total_found)
 
     # Last point a Stop takes effect: from here on the sweep was complete and the scan completes
     # Offline Cleanup & Cache Invalidation (Exclusive to Planner)
-    await _post_scan_cleanup(subnets, all_alive_ips, alive_macs_by_ip=alive_macs_by_ip)
+    await _post_scan_cleanup(subnets, tally.all_alive_ips, alive_macs_by_ip=tally.alive_macs_by_ip)
 
-    logger.info(f"Planner: Scan complete. Found {total_found} hosts.")
+    logger.info(f"Planner: Scan complete. Found {tally.total_found} hosts.")
 
     if announce:
-        await _announce_scan_complete(total_found)
+        await _announce_scan_complete(tally.total_found)
 
-    return total_found
+    return tally.total_found
+
+
+async def _no_progress(*_args) -> None:
+    """Stand-in for a missing hosts_callback."""
