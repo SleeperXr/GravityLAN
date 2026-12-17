@@ -162,8 +162,8 @@ async def _apply_saved_log_level() -> None:
             lvl_setting = res.scalar_one_or_none()
             if lvl_setting and lvl_setting.value:
                 apply_log_level(lvl_setting.value)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Saved log level not applied, keeping the default: %s", exc)
 
 
 def _ensure_writable_data_dir() -> None:

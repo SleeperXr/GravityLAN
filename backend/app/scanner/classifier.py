@@ -299,88 +299,87 @@ def _refine_server_subtype(hostname: str, port_set: set[int]) -> str:
     return "Server"
 
 
+# Firewall-specific services, added when their port is open
+_FIREWALL_SERVICES = {
+    "sophos": ("sophos_admin", "sophos_vpn"),
+    "securepoint": ("securepoint",),
+}
+
+# Standard service mapping
+_STANDARD_PORT_MAP = {
+    22:   "ssh",
+    3389: "rdp",
+    445:  "smb",
+    443:  "https",
+    80:   "http",
+    9090: "cockpit",
+    10000: "webmin",
+    8123: "homeassistant",
+    8081: "iobroker",
+}
+
+_GENERIC_WEB_PORTS = (8080, 8443, 9443, 8000, 8008, 8888)
+
+
+class _ServiceList:
+    """The services found so far and the ports they already cover."""
+
+    def __init__(self) -> None:
+        self.services: list[dict] = []
+        self.handled_ports: set[int] = set()
+
+    def add(self, service: dict) -> None:
+        self.services.append({**service, "is_auto_detected": True})
+        self.handled_ports.add(service["port"])
+
+    def add_template(self, key: str) -> None:
+        self.add(SERVICE_TEMPLATES[key])
+
+    def unhandled(self, ports, port_set: set[int]) -> list[int]:
+        """The ports among ``ports`` that are open and not covered yet, in the given order."""
+        return [port for port in ports if port in port_set and port not in self.handled_ports]
+
+
+def _port_service(port: int, protocol: str, url_scheme: str) -> dict:
+    """A generic "Port N" service."""
+    return {
+        "name": f"Port {port}",
+        "protocol": protocol,
+        "port": port,
+        "color": "#34495e",
+        "url_template": f"{url_scheme}://{{ip}}:{port}",
+    }
+
+
 def _build_services(
     port_set: set[int],
     firewall_type: str | None = None,
     add_specific: list[str] | None = None,
 ) -> list[dict]:
     """Build a list of service dicts from open ports."""
-    services: list[dict] = []
-    handled_ports: set[int] = set()
+    found = _ServiceList()
 
     # Add specific services first (higher priority)
-    if add_specific:
-        for key in add_specific:
-            if key in SERVICE_TEMPLATES:
-                tmpl = SERVICE_TEMPLATES[key]
-                services.append({**tmpl, "is_auto_detected": True})
-                handled_ports.add(tmpl["port"])
-
-    # Add firewall-specific services
-    if firewall_type == "sophos":
-        for key in ("sophos_admin", "sophos_vpn"):
-            tmpl = SERVICE_TEMPLATES[key]
-            if tmpl["port"] in port_set:
-                services.append({**tmpl, "is_auto_detected": True})
-                handled_ports.add(tmpl["port"])
-    elif firewall_type == "securepoint":
-        tmpl = SERVICE_TEMPLATES["securepoint"]
-        if tmpl["port"] in port_set:
-            services.append({**tmpl, "is_auto_detected": True})
-            handled_ports.add(tmpl["port"])
-
-    # Standard service mapping
-    standard_port_map = {
-        22:   "ssh",
-        3389: "rdp",
-        445:  "smb",
-        443:  "https",
-        80:   "http",
-        9090: "cockpit",
-        10000: "webmin",
-        8123: "homeassistant",
-        8081: "iobroker",
-    }
-
-    for port, key in standard_port_map.items():
-        if port in port_set and port not in handled_ports:
-            services.append({**SERVICE_TEMPLATES[key], "is_auto_detected": True})
-            handled_ports.add(port)
+    for key in add_specific or ():
+        if key in SERVICE_TEMPLATES:
+            found.add_template(key)
+    for key in _FIREWALL_SERVICES.get(firewall_type, ()):
+        if SERVICE_TEMPLATES[key]["port"] in port_set:
+            found.add_template(key)
+    for port in found.unhandled(_STANDARD_PORT_MAP, port_set):
+        found.add_template(_STANDARD_PORT_MAP[port])
 
     # SCP if SSH available
-    if 22 in port_set and "scp" not in [s.get("protocol") for s in services]:
-        services.append({**SERVICE_TEMPLATES["scp"], "is_auto_detected": True})
+    if 22 in port_set and "scp" not in [s.get("protocol") for s in found.services]:
+        found.services.append({**SERVICE_TEMPLATES["scp"], "is_auto_detected": True})
 
-    # Generic web ports
-    generic_web_ports = [8080, 8443, 9443, 8000, 8008, 8888]
-    for port in generic_web_ports:
-        if port in port_set and port not in handled_ports:
-            is_https = port in {8443, 9443}
-            protocol = "https" if is_https else "http"
-            services.append({
-                "name": f"Port {port}",
-                "protocol": protocol,
-                "port": port,
-                "color": "#34495e",
-                "url_template": f"{protocol}://{{ip}}:{port}",
-                "is_auto_detected": True,
-            })
-            handled_ports.add(port)
-
+    for port in found.unhandled(_GENERIC_WEB_PORTS, port_set):
+        scheme = "https" if port in {8443, 9443} else "http"
+        found.add(_port_service(port, scheme, scheme))
     # Final catch-all for any other port not yet handled
-    for port in port_set:
-        if port not in handled_ports:
-            services.append({
-                "name": f"Port {port}",
-                "protocol": "tcp",
-                "port": port,
-                "color": "#34495e",
-                "url_template": f"http://{{ip}}:{port}",
-                "is_auto_detected": True,
-            })
-            handled_ports.add(port)
-
-    return services
+    for port in found.unhandled(port_set, port_set):
+        found.add(_port_service(port, "tcp", "http"))
+    return found.services
 
 
 class ClassificationRule(ABC):
