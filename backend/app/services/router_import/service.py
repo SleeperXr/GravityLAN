@@ -188,14 +188,8 @@ async def apply(db: AsyncSession, req: RouterImportApply) -> RouterImportApplyRe
     for item in req.networks:
         row = await find_subnet(db, item.cidr)
         if row is None:
-            name = (item.name or "").strip()
-            await merge_subnets(db, [item.cidr], names={item.cidr: name} if name else None)
-            row = await find_subnet(db, item.cidr)
-            if row is None:  # pragma: no cover - merge_subnets accepted the validated CIDR
-                continue
-            row.gateway_ip = item.gateway_ip
-            row.vlan_id = item.vlan_id
-            result.added.append(item.cidr)
+            if await _add_network(db, item):
+                result.added.append(item.cidr)
             continue
         fills = _fills(row, item.gateway_ip, item.vlan_id)
         if "gateway_ip" in fills:
@@ -205,3 +199,15 @@ async def apply(db: AsyncSession, req: RouterImportApply) -> RouterImportApplyRe
         (result.updated if fills else result.unchanged).append(item.cidr)
     await db.commit()
     return result
+
+
+async def _add_network(db: AsyncSession, item) -> bool:
+    """Add a picked network with its gateway and VLAN; True when the row exists afterwards."""
+    name = (item.name or "").strip()
+    await merge_subnets(db, [item.cidr], names={item.cidr: name} if name else None)
+    row = await find_subnet(db, item.cidr)
+    if row is None:  # pragma: no cover - merge_subnets accepted the validated CIDR
+        return False
+    row.gateway_ip = item.gateway_ip
+    row.vlan_id = item.vlan_id
+    return True
