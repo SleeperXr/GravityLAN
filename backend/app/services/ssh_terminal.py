@@ -435,7 +435,7 @@ async def run_terminal(
     except TerminalError as exc:
         await _send_control(websocket, {"type": "error", "message": str(exc)})
     except WebSocketDisconnect:
-        logger.debug("SSH terminal: browser disconnected from %s:%s", target.host, target.port)
+        logger.debug("SSH terminal: the browser disconnected")
     except Exception:
         logger.exception("SSH terminal: unexpected error for %s:%s", target.host, target.port)
         await _send_control(websocket, {"type": "error", "message": "Unexpected server error, see the GravityLAN log."})
