@@ -93,8 +93,8 @@ def _open_socket(host: str, port: int) -> socket.socket:
         logger.info("SSH terminal: direct connection to %s failed, trying bridge gateway %s", host, gateway)
         try:
             return socket.create_connection((gateway, port), timeout=CONNECT_TIMEOUT)
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.debug("SSH terminal: bridge gateway %s refused too: %s", gateway, exc)
     raise TerminalError(f"Cannot reach {host}:{port} ({first_error.strerror or first_error})")
 
 
@@ -172,8 +172,8 @@ class TerminalSession:
             if closable is not None:
                 try:
                     closable.close()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("SSH terminal: close failed: %s", exc)
 
     def _require_transport(self) -> paramiko.Transport:
         if self._transport is None:
@@ -254,8 +254,8 @@ def close_all_sessions() -> int:
 async def _send_control(websocket: WebSocket, payload: dict) -> None:
     try:
         await websocket.send_text(json.dumps(payload))
-    except Exception:
-        pass
+    except Exception as exc:  # the browser went away: nothing left to tell
+        logger.debug("SSH terminal: control message not sent: %s", exc)
 
 
 async def _receive_control(websocket: WebSocket, expected: set[str], size: dict) -> dict:
@@ -356,8 +356,8 @@ async def _pump(websocket: WebSocket, session: TerminalSession) -> str:
                 if not data:
                     break
                 loop.call_soon_threadsafe(output.put_nowait, data)
-        except Exception:
-            pass
+        except Exception as exc:  # the SSH channel closed under the reader
+            logger.debug("SSH terminal: reading the channel ended: %s", exc)
         finally:
             loop.call_soon_threadsafe(output.put_nowait, None)
 
@@ -444,5 +444,5 @@ async def run_terminal(
         await asyncio.to_thread(session.close)
         try:
             await websocket.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("SSH terminal: WebSocket already closed: %s", exc)
