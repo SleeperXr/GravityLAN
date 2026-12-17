@@ -20,6 +20,22 @@ router = APIRouter(prefix="/api/settings/proxmox", tags=["proxmox"])
 TOKEN_ID_PATTERN = re.compile(r"[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+")
 
 
+def _plain_https_url(value: str):
+    """The parsed URL when it is a bare HTTPS API address (no credentials, query, fragment or other path), else None."""
+    if any(c.isspace() for c in value):
+        return None
+    try:
+        parsed = urlsplit(value)
+        _ = parsed.port  # raises ValueError for a port out of range
+    except ValueError:
+        return None
+    if parsed.scheme != "https" or not parsed.hostname or parsed.path not in ("", "/api2/json"):
+        return None
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return None
+    return parsed
+
+
 class ProxmoxSettings(BaseModel):
     enabled: bool = False
     url: str = Field(default="", max_length=500)
@@ -33,15 +49,8 @@ class ProxmoxSettings(BaseModel):
         value = value.strip().rstrip("/")
         if not value:
             return ""
-        try:
-            parsed = urlsplit(value)
-            valid = (parsed.scheme == "https" and parsed.hostname and not parsed.username
-                     and not parsed.password and not parsed.query and not parsed.fragment
-                     and parsed.path in ("", "/api2/json") and not any(c.isspace() for c in value))
-            _ = parsed.port  # raises ValueError for a port out of range
-        except ValueError:
-            valid = False
-        if not valid:
+        parsed = _plain_https_url(value)
+        if parsed is None:
             raise ValueError("Use an HTTPS Proxmox address such as https://pve.example:8006, without credentials or a query.")
         return f"https://{parsed.netloc}"
 
@@ -69,29 +78,49 @@ async def get_settings(db: AsyncSession = Depends(get_db)):
     return public_settings(await db.get(ProxmoxIntegration, 1))
 
 
+def _checked_secret(body: ProxmoxSettings) -> str:
+    """The new token secret ("" when none was entered); printable ASCII, at most 4096 characters."""
+    secret = body.token_secret.get_secret_value() if body.token_secret else ""
+    if secret and (len(secret) > 4096 or any(not 33 <= ord(c) <= 126 for c in secret)):
+        raise HTTPException(400, "Invalid API token secret.")
+    return secret
+
+
+def _target_changed(body: ProxmoxSettings, connection: ProxmoxIntegration) -> bool:
+    """Whether the server address or token ID differs from the stored one."""
+    return body.url != connection.url or body.token_id != connection.token_id
+
+
+def _check_complete(body: ProxmoxSettings, connection: ProxmoxIntegration | None, secret: str) -> None:
+    """Refuse an enabled connection without address, token ID or secret, and a stored secret for another target."""
+    stored = bool(connection and connection.encrypted_secret)
+    if body.enabled and (not body.url or not body.token_id or not (secret or stored)):
+        raise HTTPException(400, "An enabled connection needs an API address, token ID and token secret.")
+    # A stored token must never be sent to a server or token ID it was not entered for
+    if stored and not secret and _target_changed(body, connection):
+        raise HTTPException(400, "Enter the token secret again when changing the server or token ID.")
+
+
+def _encrypt_secret(secret: str) -> str:
+    try:
+        return vault.encrypt(secret)
+    except VaultError:
+        raise HTTPException(500, "Cannot encrypt the Proxmox token. Check the secret vault key.")
+
+
 @router.put("", dependencies=[policy(callers=NO_API_TOKEN, step_up="credentials")])
 async def save_settings(body: ProxmoxSettings, request: Request, db: AsyncSession = Depends(get_db)):
     async with write_lock:
         connection = await db.get(ProxmoxIntegration, 1)
-        secret = body.token_secret.get_secret_value() if body.token_secret else ""
-        if secret and (len(secret) > 4096 or any(not 33 <= ord(c) <= 126 for c in secret)):
-            raise HTTPException(400, "Invalid API token secret.")
-        stored = bool(connection and connection.encrypted_secret)
-        if body.enabled and (not body.url or not body.token_id or not (secret or stored)):
-            raise HTTPException(400, "An enabled connection needs an API address, token ID and token secret.")
-        # A stored token must never be sent to a server or token ID it was not entered for
-        if stored and not secret and (body.url != connection.url or body.token_id != connection.token_id):
-            raise HTTPException(400, "Enter the token secret again when changing the server or token ID.")
+        secret = _checked_secret(body)
+        _check_complete(body, connection, secret)
         if not connection:
             connection = ProxmoxIntegration(id=1)
             db.add(connection)
-        if secret or body.url != connection.url or body.token_id != connection.token_id:
+        if secret or _target_changed(body, connection):
             proxmox_service.clear_report()  # describes another server or token now
         if secret:
-            try:
-                connection.encrypted_secret = vault.encrypt(secret)
-            except VaultError:
-                raise HTTPException(500, "Cannot encrypt the Proxmox token. Check the secret vault key.")
+            connection.encrypted_secret = _encrypt_secret(secret)
         connection.enabled = body.enabled
         connection.url = body.url
         connection.token_id = body.token_id
