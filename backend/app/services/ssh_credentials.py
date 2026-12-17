@@ -54,8 +54,8 @@ def _belongs_to(profile: SshProfile, device: Device) -> bool:
     return profile.host == device.ip
 
 
-async def resolve_key_profile(db: AsyncSession, profile_id: int, device: Device) -> StoredKeyLogin:
-    """Turn a saved key connection of ``device`` into a login, or raise :class:`StoredLoginError`."""
+async def _key_profile_of(db: AsyncSession, profile_id: int, device: Device) -> SshProfile:
+    """The saved key connection, refused when it is gone, of another device, or logs in otherwise."""
     profile = await db.get(SshProfile, profile_id)
     if profile is None:
         raise StoredLoginError("The saved connection no longer exists.", status_code=404)
@@ -63,6 +63,12 @@ async def resolve_key_profile(db: AsyncSession, profile_id: int, device: Device)
         raise StoredLoginError("The saved connection belongs to another device.")
     if profile.auth_method != "key" or profile.key_id is None:
         raise StoredLoginError("Only saved connections that log in with an SSH key can be used for the agent.")
+    return profile
+
+
+async def resolve_key_profile(db: AsyncSession, profile_id: int, device: Device) -> StoredKeyLogin:
+    """Turn a saved key connection of ``device`` into a login, or raise :class:`StoredLoginError`."""
+    profile = await _key_profile_of(db, profile_id, device)
     key = await db.get(SshKey, profile.key_id)
     if key is None:
         raise StoredLoginError("The SSH key of this saved connection no longer exists.")
