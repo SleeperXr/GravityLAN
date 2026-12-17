@@ -119,10 +119,10 @@ class GravityLANClient:
         url = f"{self.base_url}{path}"
 
         # Exclude login/logout from auto-login checks to prevent infinite loops
-        is_auth_route = path.startswith("/api/auth/login") or path.startswith("/api/auth/logout")
+        is_auth_route = path.startswith(("/api/auth/login", "/api/auth/logout"))
 
         # Verify session presence if using password and not an auth route
-        if not self.token and not is_auth_route and not self.session.cookies.get("gravitylan_token"):
+        if not (self.token or is_auth_route or self.session.cookies.get("gravitylan_token")):
             self._ensure_login()
 
         for attempt in range(1, 4):

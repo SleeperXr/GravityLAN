@@ -414,11 +414,15 @@ def _tags(repo: Path, out_root: Path | None = None) -> dict[str, str]:
     if git is None:
         return {}
     tags = _packed_tags(git / "packed-refs")
-    loose = git / "refs" / "tags"
-    for ref in loose.rglob("*") if loose.is_dir() else []:
-        if ref.is_file():
-            tags[str(ref.relative_to(loose)).replace("\\", "/")] = ref.read_text().strip()
+    tags.update(_loose_tags(git / "refs" / "tags"))
     return tags
+
+
+def _loose_tags(loose: Path) -> dict[str, str]:
+    """Tag files under refs/tags, by their path with forward slashes."""
+    if not loose.is_dir():
+        return {}
+    return {str(ref.relative_to(loose)).replace("\\", "/"): ref.read_text().strip() for ref in loose.rglob("*") if ref.is_file()}
 
 
 def _listed_tags(listing: Path) -> dict[str, str]:
@@ -476,7 +480,11 @@ def _check_rc_tags(ctx: Context, tags: dict[str, str], rcs: list[str], release_n
     final = f"v{base}"
     if final in tags:
         rec.check(tags[final] == tags.get(rcs[-1]), f"{final} points at the commit of {rcs[-1]}")
-        return
+    else:
+        _final_not_tagged_yet(rec, tags, rcs, final)
+
+
+def _final_not_tagged_yet(rec, tags: dict[str, str], rcs: list[str], final: str) -> None:
     last = rcs[-1] if rcs else None
     rec.manual(f"{final} is not tagged yet: when it is, it must point at {last or 'the last RC'} "
                f"({tags.get(last, '?')[:10] if last else '?'}); run rc-test again then")
@@ -497,7 +505,11 @@ def tag_and_commit(ctx: Context) -> None:
     if "-rc." in release_name:
         _check_rc_tags(ctx, tags, rcs, release_name, base)
         return
-    final = f"v{release_name}"
+    _check_final_tag(rec, tags, rcs, f"v{release_name}")
+
+
+def _check_final_tag(rec, tags: dict[str, str], rcs: list[str], final: str) -> None:
+    """A release is tagged, at the commit of its last RC when it had any."""
     rec.check(final in tags, f"tag {final} exists")
     if rcs and final in tags:
         rec.check(tags[final] == tags[rcs[-1]], f"{final} ({tags[final][:10]}) points at the commit of {rcs[-1]} ({tags[rcs[-1]][:10]})")

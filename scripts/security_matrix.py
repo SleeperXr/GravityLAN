@@ -62,6 +62,11 @@ def _cell(ok: bool) -> str:
     return "yes" if ok else "-"
 
 
+def _sentence(note: str) -> str:
+    """The note with a capital first letter and a final full stop."""
+    return note[:1].upper() + note[1:] + ("" if note.endswith(".") else ".")
+
+
 def _notes(p) -> list[str]:
     """What else the route accepts: its own credential check, header-only bearer, the agent token."""
     if p.public:
@@ -91,7 +96,7 @@ def _row(entry) -> str:
         step = p.step_up or "-"
     notes = _notes(p)
     if p.note:
-        notes.append(p.note[:1].upper() + p.note[1:] + ("" if p.note.endswith(".") else "."))
+        notes.append(_sentence(p.note))
     return f"| {method} | `{entry.path}` | {session} | {master} | {token} | {step} | {SETUP[p.setup]} | {' '.join(notes)} |"
 
 

@@ -50,14 +50,17 @@ async def _occupant(
     devices = (
         await db.execute(select(DeviceModel).where(DeviceModel.rack_id == rack_id, DeviceModel.rack_unit.is_not(None)))
     ).scalars().all()
-    device = next(
-        (d for d in devices if d.id != exclude_device_id and _span(d.rack_unit, d.rack_height or 1) & span), None
-    )
+    device = _first_in_span(devices, span, exclude_device_id)
     if device is not None:
         return device.display_name or device.ip
     items = (await db.execute(select(RackItem).where(RackItem.rack_id == rack_id, RackItem.rack_unit.is_not(None)))).scalars().all()
-    item = next((i for i in items if i.id != exclude_item_id and _span(i.rack_unit, i.rack_height) & span), None)
+    item = _first_in_span(items, span, exclude_item_id)
     return item.name if item is not None else None
+
+
+def _first_in_span(rows, span: set[int], exclude_id: int | None):
+    """The first device or item (other than ``exclude_id``) that covers a unit of ``span``; a missing height counts as 1U."""
+    return next((r for r in rows if r.id != exclude_id and _span(r.rack_unit, r.rack_height or 1) & span), None)
 
 
 async def _cabled_port_ids(db: AsyncSession, port_ids: list[int]) -> set[int]:

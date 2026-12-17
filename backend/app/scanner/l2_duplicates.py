@@ -151,13 +151,16 @@ async def _record_answer(hosts: list[dict], ip: str, macs: set, documented_mac: 
     return await _append_foreign_macs(hosts, ip, macs, entries)
 
 
+async def _documented_for(hosts: list[dict]) -> dict[str, str]:
+    """Documented MACs of the monitored addresses among the hosts that came with a usable MAC."""
+    with_mac = {h["ip"] for h in hosts if h.get("ip") and is_usable_mac(h.get("mac"))}
+    return await _documented_macs(with_mac) if with_mac else {}
+
+
 async def _add_duplicate_answers(hosts: list[dict], cancel_event: asyncio.Event | None) -> int:
     if not arping_path():
         return 0
-    with_mac = {h["ip"] for h in hosts if h.get("ip") and is_usable_mac(h.get("mac"))}
-    if not with_mac:
-        return 0
-    documented = await _documented_macs(with_mac)
+    documented = await _documented_for(hosts)
     if not documented:
         return 0
     answers = await probe_answering_macs(sorted(documented)[:MAX_PROBED_ADDRESSES], cancel_event)
