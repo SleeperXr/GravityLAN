@@ -642,6 +642,14 @@ def _is_row_list(rows) -> bool:
     return isinstance(rows, list) and all(isinstance(r, dict) for r in rows)
 
 
+def _check_envelope(data) -> None:
+    """The payload must be an object whose ``metadata``, when present, is an object too."""
+    if not isinstance(data, dict):
+        raise BackupFormatError("Invalid backup file: expected a JSON object")
+    if "metadata" in data and not isinstance(data["metadata"], dict):
+        raise BackupFormatError("Invalid backup file: 'metadata' must be an object")
+
+
 def validate_backup_payload(data, *, require_table: bool = False) -> None:
     """Check a backup payload before any table is touched; raises :class:`BackupFormatError`.
 
@@ -651,14 +659,11 @@ def validate_backup_payload(data, *, require_table: bool = False) -> None:
     ``""`` and the like are not (they used to pass as "empty" and wiped the table). A key the backup
     leaves out keeps its table; unknown keys are ignored. ``metadata`` may be missing, else an object.
     """
-    if not isinstance(data, dict):
-        raise BackupFormatError("Invalid backup file: expected a JSON object")
-    if "metadata" in data and not isinstance(data["metadata"], dict):
-        raise BackupFormatError("Invalid backup file: 'metadata' must be an object")
+    _check_envelope(data)
     present = [key for key in data if key in ALLOWED_TABLE_MAP]
-    for key in present:
-        if not _is_row_list(data[key]):
-            raise BackupFormatError(f"Invalid backup file: '{key}' must be a list of rows")
+    bad = next((key for key in present if not _is_row_list(data[key])), None)
+    if bad is not None:
+        raise BackupFormatError(f"Invalid backup file: '{bad}' must be a list of rows")
     if require_table and not present:
         raise BackupFormatError("Invalid backup file: it contains no supported table data")
 
