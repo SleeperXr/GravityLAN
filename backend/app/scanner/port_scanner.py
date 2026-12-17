@@ -87,30 +87,7 @@ async def scan_ports(
     def _check_port(port: int) -> int | None:
         if cancel_event and cancel_event.is_set():
             return None
-        try:
-            # Standard fast socket check for all ports
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(timeout)
-            is_open = sock.connect_ex((ip, port)) == 0
-            sock.close()
-            
-            if is_open:
-                return port
-        except PermissionError:
-            # Fallback to nmap only when local OS permissions restrict raw TCP sockets on port 445
-            if port == 445 and is_plain_ip(ip):
-                try:
-                    nres = subprocess.run(
-                        ["nmap", "-p", "445", "-Pn", "-n", "--host-timeout", "1s", ip],
-                        capture_output=True, text=True, timeout=1.5
-                    )
-                    if "445/tcp open" in nres.stdout:
-                        return 445
-                except (OSError, subprocess.SubprocessError):
-                    pass
-        except OSError:
-            pass
-        return None
+        return port if _port_is_open(ip, port, timeout) else None
 
     tasks = [loop.run_in_executor(_port_scan_executor, _check_port, p) for p in scan_ports_list]
     results = await asyncio.gather(*tasks)
@@ -123,18 +100,52 @@ async def scan_ports(
     return open_ports
 
 
+def _port_is_open(ip: str, port: int, timeout: float) -> bool:
+    """Standard fast socket check; nmap answers for port 445 where the OS forbids the socket."""
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(timeout)
+            return sock.connect_ex((ip, port)) == 0
+        finally:
+            sock.close()
+    except PermissionError:
+        # Fallback to nmap only when local OS permissions restrict raw TCP sockets on port 445
+        return port == 445 and _nmap_says_445_open(ip)
+    except OSError as exc:
+        logger.debug("Port check %s:%d failed: %s", ip, port, exc)
+        return False
+
+
+def _nmap_says_445_open(ip: str) -> bool:
+    """Ask nmap whether SMB (445/tcp) is open on a plain IP address."""
+    if not is_plain_ip(ip):
+        return False
+    try:
+        nres = subprocess.run(
+            ["nmap", "-p", "445", "-Pn", "-n", "--host-timeout", "1s", ip],
+            capture_output=True, text=True, timeout=1.5
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("nmap fallback for %s:445 failed: %s", ip, exc)
+        return False
+    return "445/tcp open" in nres.stdout
+
+
+def _open_port_number(entry: str) -> int | None:
+    """The port of one greppable "Ports:" entry when it is an open TCP port."""
+    if "/open/tcp/" not in entry:
+        return None
+    port_num = entry.strip().split("/")[0]
+    return int(port_num) if port_num.isdigit() else None
+
+
 def _parse_nmap_greppable(output: str) -> list[int]:
     """Extract open TCP ports from nmap greppable (-oG -) output."""
-    ports = []
     match = re.search(r"Ports: (.*)", output)
-    if match:
-        port_entries = match.group(1).split(",")
-        for entry in port_entries:
-            if "/open/tcp/" in entry:
-                port_num = entry.strip().split("/")[0]
-                if port_num.isdigit():
-                    ports.append(int(port_num))
-    return ports
+    if not match:
+        return []
+    return [port for entry in match.group(1).split(",") if (port := _open_port_number(entry)) is not None]
 
 
 def is_plain_ip(value: str) -> bool:
@@ -213,8 +224,10 @@ async def _wait_for_cancel(cancel_event: asyncio.Event | None, proc) -> None:
             await asyncio.sleep(0.2)
             if proc.returncode is None:
                 proc.kill()
-        except Exception:
-            pass
+        except ProcessLookupError:
+            pass  # nmap ended on its own meanwhile
+        except Exception as exc:
+            logger.debug("Could not stop nmap on cancellation: %s", exc)
 
 
 async def _run_nmap_async(cmd: list[str], cancel_event: asyncio.Event | None, ip: str):
