@@ -14,9 +14,9 @@ def get_version() -> str:
         try:
             if version_file.exists():
                 return version_file.read_text().strip()
-        except Exception:
-            continue
-            
+        except OSError:
+            continue  # unreadable here (permissions, a directory): try the next location
+
     return "0.2.5"
 
 VERSION = get_version()

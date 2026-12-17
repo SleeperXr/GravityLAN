@@ -584,6 +584,38 @@ def _empty_overview(period: str) -> HealthOverviewResponse:
     )
 
 
+async def _agent_state(db: AsyncSession, device_ids: list[int]) -> tuple[dict, dict]:
+    """The active agent token and the latest agent report of each device."""
+    res_tokens = await db.execute(
+        select(AgentToken).where(AgentToken.device_id.in_(device_ids), AgentToken.is_active.is_(True))
+    )
+    res_metrics = await db.execute(
+        select(DeviceMetrics).where(DeviceMetrics.id.in_(
+            select(func.max(DeviceMetrics.id)).where(DeviceMetrics.device_id.in_(device_ids)).group_by(DeviceMetrics.device_id)
+        ))
+    )
+    return (
+        {t.device_id: t for t in res_tokens.scalars().all()},
+        {m.device_id: m for m in res_metrics.scalars().all()},
+    )
+
+
+async def _recent_incidents(db: AsyncSession, now: datetime) -> list:
+    """The latest 60 history entries of visible devices from the last 7 days."""
+    cutoff_incidents = now.replace(tzinfo=None) - timedelta(days=7)
+    res_incidents = await db.execute(
+        select(DeviceHistory, Device)
+        .join(Device, DeviceHistory.device_id == Device.id)
+        .where(
+            Device.is_hidden == False,
+            DeviceHistory.timestamp >= cutoff_incidents,
+        )
+        .order_by(DeviceHistory.timestamp.desc())
+        .limit(60)
+    )
+    return _overview_incidents(res_incidents.all(), now)
+
+
 @router.get("/overview", response_model=HealthOverviewResponse, dependencies=[policy(scope="devices:read")])
 async def get_health_overview(
     period: str = Query("24h", pattern="^(24h|7d|30d)$"),
@@ -608,18 +640,8 @@ async def get_health_overview(
         return _empty_overview(period)
 
     # 2. Fetch active agent tokens & latest metrics in bulk
-    res_tokens = await db.execute(
-        select(AgentToken).where(AgentToken.device_id.in_(device_ids), AgentToken.is_active.is_(True))
-    )
-    tokens_by_dev = {t.device_id: t for t in res_tokens.scalars().all()}
+    tokens_by_dev, metrics_by_dev = await _agent_state(db, device_ids)
     intervals = await load_intervals(db)
-
-    res_metrics = await db.execute(
-        select(DeviceMetrics).where(DeviceMetrics.id.in_(
-            select(func.max(DeviceMetrics.id)).where(DeviceMetrics.device_id.in_(device_ids)).group_by(DeviceMetrics.device_id)
-        ))
-    )
-    metrics_by_dev = {m.device_id: m for m in res_metrics.scalars().all()}
 
     # 3. Health history of the window in bulk: raw probes, or hourly/daily rollups for long windows
     naive_now = now.replace(tzinfo=None)
@@ -631,18 +653,7 @@ async def get_health_overview(
     )
 
     # 4. Fetch recent incidents (last 7 days of DeviceHistory for visible devices)
-    cutoff_incidents = now.replace(tzinfo=None) - timedelta(days=7)
-    res_incidents = await db.execute(
-        select(DeviceHistory, Device)
-        .join(Device, DeviceHistory.device_id == Device.id)
-        .where(
-            Device.is_hidden == False,
-            DeviceHistory.timestamp >= cutoff_incidents,
-        )
-        .order_by(DeviceHistory.timestamp.desc())
-        .limit(60)
-    )
-    recent_incidents = _overview_incidents(res_incidents.all(), now)
+    recent_incidents = await _recent_incidents(db, now)
 
     # 5. Assemble per-device health models (an open MAC conflict freezes the online state: not probed)
     frozen_ids = await open_conflict_device_ids(db, device_ids)
