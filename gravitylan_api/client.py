@@ -94,6 +94,19 @@ class GravityLANClient:
         except requests.exceptions.RequestException as e:
             raise GravityLANConnectionError(f"Failed to connect for login: {e}") from e
 
+    @staticmethod
+    def _back_off(attempt: int, error: Exception) -> None:
+        """Wait 2s, then 4s, before the next try; after the third failure raise GravityLANConnectionError."""
+        if attempt == 3:
+            raise GravityLANConnectionError(
+                f"Request failed after 3 attempts due to connection/timeout: {error}"
+            ) from error
+        backoff_time = 2**attempt
+        logger.warning(
+            f"Connection failure on attempt {attempt}/3. Retrying in {backoff_time}s..."
+        )
+        time.sleep(backoff_time)
+
     def _request(
         self,
         method: str,
@@ -130,17 +143,7 @@ class GravityLANClient:
                 return self._handle_response(response)
 
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
-                if attempt == 3:
-                    raise GravityLANConnectionError(
-                        f"Request failed after 3 attempts due to connection/timeout: {e}"
-                    ) from e
-
-                # Exponential backoff: 2s, 4s
-                backoff_time = 2**attempt
-                logger.warning(
-                    f"Connection failure on attempt {attempt}/3. Retrying in {backoff_time}s..."
-                )
-                time.sleep(backoff_time)
+                self._back_off(attempt, e)
             except requests.exceptions.RequestException as e:
                 # Catch other requests anomalies (e.g. TooManyRedirects)
                 raise GravityLANError(f"API request encountered an error: {e}") from e

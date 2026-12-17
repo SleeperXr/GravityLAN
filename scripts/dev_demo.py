@@ -259,21 +259,33 @@ def _seed_health(db, scenario: Scenario, by_name: dict, now: datetime) -> None:
     """24 h of health probes, one every 5 minutes, so uptime bars and latency charts have a history:
     wired gear answers in a few ms, WLAN clients slower; offline devices dropped 2 h ago and the
     scenario's outages show up as gaps."""
-    from app.models.device import DeviceHealthSample, DeviceHistory
+    from app.models.device import DeviceHealthSample
 
     for name, _ip, _dtype, _group, flags, services, _profile in scenario.devices:
         device = by_name[name]
         down = {step for r in scenario.outages.get(name, []) for step in r}
         base = random.uniform(8, 28) if flags.get("is_wlan") else random.uniform(0.4, 3.5)
         for step in range(288):
-            ts = now - timedelta(minutes=5 * (288 - step))
             online = not (flags.get("offline") and step >= 264) and step not in down
-            db.add(DeviceHealthSample(
-                device_id=device.id, timestamp=ts, is_online=online,
-                latency_ms=round(base + random.uniform(-0.3, 0.3) * base, 2) if online else None,
-                probe_type="icmp" if online else None,
-                ports_up=sum(1 for s in services if s[3]) if online else 0, ports_total=len(services),
-            ))
+            db.add(_health_sample(DeviceHealthSample, device.id, now - timedelta(minutes=5 * (288 - step)), online,
+                                  base, services))
+    _seed_outage_history(db, scenario, by_name, now)
+
+
+def _health_sample(model, device_id: int, ts: datetime, online: bool, base: float, services):
+    """One probe: latency around ``base`` and the open services while online, nothing while down."""
+    if not online:
+        return model(device_id=device_id, timestamp=ts, is_online=False, latency_ms=None, probe_type=None,
+                     ports_up=0, ports_total=len(services))
+    return model(device_id=device_id, timestamp=ts, is_online=True,
+                 latency_ms=round(base + random.uniform(-0.3, 0.3) * base, 2), probe_type="icmp",
+                 ports_up=sum(1 for s in services if s[3]), ports_total=len(services))
+
+
+def _seed_outage_history(db, scenario: Scenario, by_name: dict, now: datetime) -> None:
+    """An offline and a back-online history entry for each of the scenario's outages."""
+    from app.models.device import DeviceHistory
+
     for name, ranges in scenario.outages.items():
         for r in ranges:
             db.add(DeviceHistory(device_id=by_name[name].id, status="offline", message="Device went offline",

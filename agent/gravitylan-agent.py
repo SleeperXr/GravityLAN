@@ -52,6 +52,15 @@ _PLACEHOLDER_IDS = frozenset({
 })
 
 
+def _read_host_id(path: str) -> str:
+    """The lower-cased ID in ``path``; empty when unreadable, empty or a known placeholder."""
+    try:
+        value = Path(path).read_text(encoding="utf-8", errors="ignore").strip().lower()
+    except OSError:
+        return ""
+    return "" if value in _PLACEHOLDER_IDS else value
+
+
 def compute_host_uid(
     machine_id_paths: tuple[str, ...] = _MACHINE_ID_PATHS,
     product_uuid_path: str = _PRODUCT_UUID_PATH,
@@ -63,20 +72,11 @@ def compute_host_uid(
     attributes so normal kernel/network changes do not trigger false alerts.
     """
     parts: List[str] = []
-    for raw_path in machine_id_paths:
-        try:
-            value = Path(raw_path).read_text(encoding="utf-8", errors="ignore").strip().lower()
-        except OSError:
-            continue
-        if value and value not in _PLACEHOLDER_IDS:
-            parts.append(f"machine_id:{value}")
-            break
-
-    try:
-        uuid_val = Path(product_uuid_path).read_text(encoding="utf-8", errors="ignore").strip().lower()
-    except OSError:
-        uuid_val = ""
-    if uuid_val and uuid_val not in _PLACEHOLDER_IDS:
+    machine_id = next((v for v in map(_read_host_id, machine_id_paths) if v), "")
+    if machine_id:
+        parts.append(f"machine_id:{machine_id}")
+    uuid_val = _read_host_id(product_uuid_path)
+    if uuid_val:
         parts.append(f"product_uuid:{uuid_val}")
 
     if not parts:
