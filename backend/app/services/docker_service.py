@@ -27,17 +27,11 @@ class DockerService:
             logger.info("Docker Service: No Docker socket found at /var/run/docker.sock. Local container discovery disabled.")
 
     def _load_host_info(self):
-        """Loads host information like IPs from Docker."""
-        if not self.client: return
-        try:
-            # We can get the node's IPs via netifaces if running in host mode,
-            # or try to get it from docker info.
-            # A simple way for Unraid is to check the default bridge gateway and 
-            # assume the host has the same subnets.
-            # But the most reliable way is to just use the bridge gateway as a trigger.
-            pass
-        except Exception:
-            pass
+        """Loads host information like IPs from Docker (nothing yet).
+
+        The host's addresses could come from netifaces in host mode or from docker info; for Unraid
+        the default bridge gateway is the most reliable trigger (see get_bridge_gateway).
+        """
 
     def is_available(self) -> bool:
         """Check if the Docker service is connected and available."""
@@ -55,35 +49,10 @@ class DockerService:
 
         containers_data = []
         try:
-            containers = self.client.containers.list(all=True)
-            for container in containers:
-                networks = container.attrs.get('NetworkSettings', {}).get('Networks', {})
-                ips = []
-                for net_name, net_data in networks.items():
-                    ip = net_data.get('IPAddress')
-                    if ip:
-                        ips.append(ip)
-                
-                # If it's host mode, it might not have an IP in NetworkSettings
-                if not ips and container.attrs.get('HostConfig', {}).get('NetworkMode') == 'host':
-                    # In host mode, it technically has the host's IP, but we don't want to 
-                    # map everything to the host IP. 
-                    pass
-
-                labels = container.attrs.get('Config', {}).get('Labels') or {}
-                containers_data.append({
-                    "id": container.short_id,
-                    "name": container.name,
-                    # Compose names containers "<project>-<service>-<n>"; the service is the name people give
-                    "service": labels.get("com.docker.compose.service"),
-                    "ips": ips,
-                    "status": container.status, # running, exited, paused, etc.
-                    "image": container.image.tags[0] if container.image.tags else "unknown",
-                    "state": container.attrs.get('State', {})
-                })
+            for container in self.client.containers.list(all=True):
+                containers_data.append(_container_entry(container))
         except Exception as e:
             logger.error(f"Docker Service: Error fetching containers: {e}")
-            
         return containers_data
 
     def get_container_status_by_ip(self, ip: str) -> Optional[str]:
@@ -111,9 +80,34 @@ class DockerService:
             ipam = net.attrs.get("IPAM", {}).get("Config", [])
             if ipam:
                 return ipam[0].get("Gateway")
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Docker Service: bridge gateway unavailable: %s", exc)
         return None
+
+
+def _container_ips(container) -> list[str]:
+    """The container's address on each of its networks.
+
+    A host-mode container has none here: it technically has the host's IP, but mapping
+    everything to the host IP is not wanted.
+    """
+    networks = container.attrs.get('NetworkSettings', {}).get('Networks', {})
+    return [ip for net_data in networks.values() if (ip := net_data.get('IPAddress'))]
+
+
+def _container_entry(container) -> Dict:
+    """One container as {id, name, service, ips, status, image, state}."""
+    labels = container.attrs.get('Config', {}).get('Labels') or {}
+    return {
+        "id": container.short_id,
+        "name": container.name,
+        # Compose names containers "<project>-<service>-<n>"; the service is the name people give
+        "service": labels.get("com.docker.compose.service"),
+        "ips": _container_ips(container),
+        "status": container.status,  # running, exited, paused, etc.
+        "image": container.image.tags[0] if container.image.tags else "unknown",
+        "state": container.attrs.get('State', {})
+    }
 
 # Singleton instance
 docker_service = DockerService()
