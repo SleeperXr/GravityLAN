@@ -101,6 +101,18 @@ export function rackCandidates(devices: Device[], showAll: boolean): Device[] {
 /** The units a thing at `unit` covering `height` units downwards takes, top first. */
 export const spanOf = (unit: number, height: number): number[] => Array.from({ length: height }, (_, i) => unit - i);
 
+/** Every entry from ``start`` that starts within the row at ``unit``, growing the row while they reach further down. */
+function takeRow(placed: (RackEntry & { unit: number })[], start: number, unit: number): { row: RackEntry[]; bottom: number } {
+  const row: RackEntry[] = [];
+  let bottom = unit;
+  for (let next = start; next < placed.length && placed[next].unit >= bottom; next++) {
+    const entry = placed[next];
+    row.push(entry);
+    bottom = Math.max(1, Math.min(bottom, entry.unit - entry.height + 1));
+  }
+  return { row, bottom };
+}
+
 /**
  * The rows of the elevation, top first. A free unit is a row of its own; an entry takes a row as tall as it is.
  * Entries whose units overlap are grouped into one row, so no unit is drawn twice and none is left out.
@@ -119,15 +131,8 @@ export function rackSlots(units: number, entries: RackEntry[]): RackSlot[] {
       unit -= 1;
       continue;
     }
-    // Take every entry that starts within the row, growing the row while they reach further down
-    const row: RackEntry[] = [];
-    let bottom = unit;
-    while (next < placed.length && placed[next].unit >= bottom) {
-      const entry = placed[next];
-      row.push(entry);
-      bottom = Math.max(1, Math.min(bottom, entry.unit - entry.height + 1));
-      next += 1;
-    }
+    const { row, bottom } = takeRow(placed, next, unit);
+    next += row.length;
     slots.push({ unit, height: unit - bottom + 1, entry: row[0], entries: row });
     unit = bottom - 1;
   }

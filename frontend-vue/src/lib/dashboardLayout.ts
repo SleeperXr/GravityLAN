@@ -13,18 +13,16 @@ export function swapGroupOrder(groups: DeviceGroup[], group: DeviceGroup, direct
   const currentIndex = groups.findIndex(g => g.id === group.id);
   if (currentIndex === -1) return null;
 
-  const targetIndex = direction === 'up' ? currentIndex - 1 : currentIndex + 1;
-  if (targetIndex < 0 || targetIndex >= groups.length) return null;
+  const targetIndex = currentIndex + (direction === 'up' ? -1 : 1);
+  if (!(targetIndex in groups)) return null;
 
   const targetGroup = groups[targetIndex];
   const currentOrder = group.sort_order ?? currentIndex;
   const targetOrder = targetGroup.sort_order ?? targetIndex;
 
-  let newCurrentOrder = targetOrder;
+  // Equal orders cannot swap: the moved group steps past its neighbour instead
   const newTargetOrder = currentOrder;
-  if (newCurrentOrder === newTargetOrder) {
-    newCurrentOrder = direction === 'up' ? targetOrder - 1 : targetOrder + 1;
-  }
+  const newCurrentOrder = targetOrder !== currentOrder ? targetOrder : targetOrder + (direction === 'up' ? -1 : 1);
 
   const next = [...groups];
   next[currentIndex] = { ...group, sort_order: newCurrentOrder };

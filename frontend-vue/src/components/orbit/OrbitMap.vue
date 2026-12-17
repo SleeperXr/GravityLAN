@@ -510,12 +510,15 @@ async function finishBodyDrag(id: number) {
   else await persistDroppedPositions(id);
 }
 
+/** Ends a touch tap: a short lift turns touch mode on; a cancelled pointer is a swipe the page took over for scrolling. */
+function finishTap(start: { x: number; y: number }, e: PointerEvent) {
+  tapStart = null;
+  if (e.type === 'pointerup' && Math.hypot(e.clientX - start.x, e.clientY - start.y) < TAP_SLOP_PX) touchActive.value = true;
+}
+
 async function onWindowPointerUp(e: PointerEvent) {
   if (tapStart) {
-    const start = tapStart;
-    tapStart = null;
-    // A cancelled pointer is a swipe the page took over for scrolling
-    if (e.type === 'pointerup' && Math.hypot(e.clientX - start.x, e.clientY - start.y) < TAP_SLOP_PX) touchActive.value = true;
+    finishTap(tapStart, e);
     return;
   }
   if (view.pointerUp(e)) return;

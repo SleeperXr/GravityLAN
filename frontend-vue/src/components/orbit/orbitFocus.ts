@@ -30,26 +30,18 @@ export function computeFocusSet(
   bodies: Map<number, OrbitBody>,
   beams: LightBeam[],
 ): FocusSet {
-  const bodyIds = new Set<number>();
-  const beamIds = new Set<number>();
   const focus = bodies.get(focusId);
-  if (!focus) return { bodyIds, beamIds };
+  if (!focus) return { bodyIds: new Set(), beamIds: new Set() };
 
-  bodyIds.add(focusId);
-  if (focus.parentId != null) bodyIds.add(focus.parentId);
+  const ids = [focusId];
+  if (focus.parentId != null) ids.push(focus.parentId);
   for (const b of bodies.values()) {
-    if (b.parentId === focusId) bodyIds.add(b.id);
+    if (b.parentId === focusId) ids.push(b.id);
   }
   for (const beam of beams) {
-    if (beam.sourceId === focusId || beam.targetId === focusId) {
-      bodyIds.add(beam.sourceId);
-      bodyIds.add(beam.targetId);
-    }
+    if (beam.sourceId === focusId || beam.targetId === focusId) ids.push(beam.sourceId, beam.targetId);
   }
-  for (const beam of beams) {
-    if (bodyIds.has(beam.sourceId) && bodyIds.has(beam.targetId)) beamIds.add(beam.id);
-  }
-  return { bodyIds, beamIds };
+  return focusSetFromIds(ids, beams);
 }
 
 /** Ctrl/Cmd-click on a selection: adds the id at the end, or removes it when it is already selected. */
@@ -152,21 +144,44 @@ export interface TracedPath {
   broken: boolean;
 }
 
+type Edge = { to: number; beam: LightBeam };
+type Hop = { from: number; beam: LightBeam };
+
+/** Both directions of every beam, by body id. */
+function beamAdjacency(beams: LightBeam[]): Map<number, Edge[]> {
+  const adjacency = new Map<number, Edge[]>();
+  const add = (from: number, to: number, beam: LightBeam) => {
+    const list = adjacency.get(from) ?? [];
+    list.push({ to, beam });
+    adjacency.set(from, list);
+  };
+  for (const beam of beams) {
+    add(beam.sourceId, beam.targetId, beam);
+    add(beam.targetId, beam.sourceId, beam);
+  }
+  return adjacency;
+}
+
+/** Walk the recorded hops back from ``toId`` to ``fromId``. */
+function unwindPath(previous: Map<number, Hop>, fromId: number, toId: number): TracedPath {
+  const bodyIds = [toId];
+  const path: LightBeam[] = [];
+  let step = toId;
+  while (step !== fromId) {
+    const prev = previous.get(step)!;
+    path.push(prev.beam);
+    bodyIds.push(prev.from);
+    step = prev.from;
+  }
+  bodyIds.reverse();
+  path.reverse();
+  return { bodyIds, beamIds: path.map((b) => b.id), broken: path.some((b) => b.interrupted) };
+}
+
 function bfsPath(fromId: number, toId: number, beams: LightBeam[]): TracedPath | null {
   if (fromId === toId) return { bodyIds: [fromId], beamIds: [], broken: false };
-  const adjacency = new Map<number, { to: number; beam: LightBeam }[]>();
-  for (const beam of beams) {
-    for (const [a, b] of [
-      [beam.sourceId, beam.targetId],
-      [beam.targetId, beam.sourceId],
-    ] as const) {
-      const list = adjacency.get(a) ?? [];
-      list.push({ to: b, beam });
-      adjacency.set(a, list);
-    }
-  }
-
-  const previous = new Map<number, { from: number; beam: LightBeam }>();
+  const adjacency = beamAdjacency(beams);
+  const previous = new Map<number, Hop>();
   const visited = new Set<number>([fromId]);
   const queue: number[] = [fromId];
   for (let head = 0; head < queue.length; head++) {
@@ -175,26 +190,9 @@ function bfsPath(fromId: number, toId: number, beams: LightBeam[]): TracedPath |
       if (visited.has(edge.to)) continue;
       visited.add(edge.to);
       previous.set(edge.to, { from: current, beam: edge.beam });
-      if (edge.to === toId) {
-        const bodyIds = [toId];
-        const path: LightBeam[] = [];
-        let step = toId;
-        while (step !== fromId) {
-          const prev = previous.get(step)!;
-          path.push(prev.beam);
-          bodyIds.push(prev.from);
-          step = prev.from;
-        }
-        bodyIds.reverse();
-        path.reverse();
-        return {
-          bodyIds,
-          beamIds: path.map((b) => b.id),
-          broken: path.some((b) => b.interrupted),
-        };
-      }
       queue.push(edge.to);
     }
+    if (previous.has(toId)) return unwindPath(previous, fromId, toId);
   }
   return null;
 }

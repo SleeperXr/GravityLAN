@@ -28,21 +28,28 @@ export class ApiError extends Error {
   }
 }
 
-export async function request<T>(path: string, options?: RequestInit, retried = false): Promise<T> {
-  let token = localStorage.getItem('gravitylan_token');
-  if (token === 'undefined') token = null;
+/** JSON headers plus the stored bearer token (a stored "undefined" counts as none). */
+function requestHeaders(options?: RequestInit): Record<string, string> {
+  const token = localStorage.getItem('gravitylan_token');
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options?.headers as Record<string, string>) || {}),
   };
-  
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
+  if (token && token !== 'undefined') headers['Authorization'] = `Bearer ${token}`;
+  return headers;
+}
 
+/** The ApiError for a failed response: the server's detail, or the step-up cancel message. */
+async function errorFor(response: Response, stepUp: string | null): Promise<ApiError> {
+  const error = await response.json().catch(() => ({ detail: response.statusText }));
+  const message = (stepUp && authHandlers.stepUpCancelled()) || formatErrorDetail(error.detail);
+  return new ApiError(message || `API Error: ${response.status}`, response.status);
+}
+
+export async function request<T>(path: string, options?: RequestInit, retried = false): Promise<T> {
   const response = await fetch(path, {
     credentials: 'include',
-    headers,
+    headers: requestHeaders(options),
     ...options,
   });
 
@@ -52,11 +59,7 @@ export async function request<T>(path: string, options?: RequestInit, retried = 
   const stepUp = response.status === 403 ? response.headers.get('X-Step-Up') : null;
   if (stepUp && !retried && (await authHandlers.onStepUp(stepUp))) return request<T>(path, options, true);
 
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({ detail: response.statusText }));
-    const message = (stepUp && authHandlers.stepUpCancelled()) || formatErrorDetail(error.detail);
-    throw new ApiError(message || `API Error: ${response.status}`, response.status);
-  }
+  if (!response.ok) throw await errorFor(response, stepUp);
 
   if (response.status === 204) return undefined as T;
   return response.json();

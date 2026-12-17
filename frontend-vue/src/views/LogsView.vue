@@ -115,6 +115,21 @@ function flush() {
   lines.value = next;
 }
 
+/** Prepend an older page, unless the backend restarted meanwhile (the new stream brings its own history). */
+function applyOlderPage(page: Awaited<ReturnType<typeof api.getLogHistory>>) {
+  if (page.stream && stream && page.stream !== stream) {
+    hasOlder.value = false;
+    return;
+  }
+  const next = mergeLines(lines.value, page.lines);
+  if (next !== lines.value) {
+    keepScroll = true;
+    keepOlder = true;
+    lines.value = next;
+  }
+  hasOlder.value = page.more;
+}
+
 async function loadOlder() {
   if (!hasOlder.value || loadingOlder.value || lines.value.length === 0) return;
   const asked = generation;
@@ -123,18 +138,7 @@ async function loadOlder() {
   try {
     const page = await api.getLogHistory(lines.value[0].id);
     if (asked !== generation) return;
-    if (page.stream && stream && page.stream !== stream) {
-      // The backend restarted meanwhile; the new stream brings its own history
-      hasOlder.value = false;
-      return;
-    }
-    const next = mergeLines(lines.value, page.lines);
-    if (next !== lines.value) {
-      keepScroll = true;
-      keepOlder = true;
-      lines.value = next;
-    }
-    hasOlder.value = page.more;
+    applyOlderPage(page);
   } catch {
     if (asked === generation) olderFailed.value = true;
   } finally {

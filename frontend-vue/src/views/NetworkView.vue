@@ -54,14 +54,22 @@ const visibleTiles = computed(() => (isMobile.value ? tiles.value.filter((tile) 
 const onlineCount = computed(() => (prefix.value ? countOnline(prefix.value, store.devices, discovery.hosts) : 0));
 const findings = computed(() => recentFindings(discovery.hosts, store.devices));
 
+type UsageKind = 'device' | 'discovered' | 'offline' | 'reserved';
+
+/** What a tile counts as in the usage bar; network and broadcast address count as nothing. */
+function usageKind(tile: (typeof tiles.value)[number]): UsageKind | null {
+  if (tile.i === 0 || tile.i === 255) return null;
+  if (tile.device) return tile.device.is_online ? 'device' : 'offline';
+  if (tile.discovered) return tile.discovered.is_online ? 'discovered' : 'offline';
+  return tile.isReserved ? 'reserved' : null;
+}
+
 /** Address usage of the /24 (254 hosts) for the utilization bar. */
 const usage = computed(() => {
   const counts = { device: 0, discovered: 0, offline: 0, reserved: 0 };
   for (const tile of tiles.value) {
-    if (tile.i === 0 || tile.i === 255) continue;
-    if (tile.device) counts[tile.device.is_online ? 'device' : 'offline']++;
-    else if (tile.discovered) counts[tile.discovered.is_online ? 'discovered' : 'offline']++;
-    else if (tile.isReserved) counts.reserved++;
+    const kind = usageKind(tile);
+    if (kind) counts[kind]++;
   }
   const used = counts.device + counts.discovered + counts.offline + counts.reserved;
   return { ...counts, free: 254 - used, used };

@@ -4,7 +4,7 @@
  * every frame of the motion. Units count from the bottom as on the rails: unit 1 is the lowest.
  */
 import type { RackPort } from '@/types';
-import type { RackEntry } from './rackModel';
+import { spanOf, type RackEntry } from './rackModel';
 
 export interface Point {
   x: number;
@@ -195,11 +195,7 @@ export function assignLanes(spans: { id: number; top: number; bottom: number }[]
 
 /** Runs of free units, top first: where nothing is placed, so the stage can say "6 units free" once instead of six times. */
 export function freeRuns(units: number, entries: RackEntry[], skipKey?: string | null): { top: number; length: number }[] {
-  const taken = new Set<number>();
-  for (const e of entries) {
-    if (e.unit === null || e.key === skipKey) continue;
-    for (let i = 0; i < e.height; i++) taken.add(e.unit - i);
-  }
+  const taken = new Set(entries.flatMap((e) => (e.unit === null || e.key === skipKey ? [] : spanOf(e.unit, e.height))));
   const runs: { top: number; length: number }[] = [];
   let unit = units;
   while (unit >= 1) {

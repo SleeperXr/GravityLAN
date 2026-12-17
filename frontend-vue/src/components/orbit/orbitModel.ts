@@ -454,6 +454,11 @@ function isBridge(a: OrbitBody, b: OrbitBody): boolean {
   return (a.kind !== 'moon' && b.kind !== 'moon') || a.kind === 'star' || b.kind === 'star';
 }
 
+/** The link's own colour, else the colour chosen for its type (10GbE, WLAN, ...), else its network. */
+function beamColor(l: OrbitLink, linkType: string, a: OrbitBody, b: OrbitBody, typeColors: Record<string, string>): string {
+  return l.color || typeColors[linkType] || (b.kind !== 'star' ? b.color : a.color);
+}
+
 function toBeam(
   l: OrbitLink,
   a: OrbitBody,
@@ -468,8 +473,7 @@ function toBeam(
     sourceId: l.source_id,
     targetId: l.target_id,
     linkType,
-    // The link's own colour, else the colour chosen for its type (10GbE, WLAN, ...), else its network
-    color: l.color || typeColors[linkType] || (b.kind !== 'star' ? b.color : a.color),
+    color: beamColor(l, linkType, a, b, typeColors),
     interrupted: !a.device.is_online || !b.device.is_online,
     isWireless: l.link_type === 'WLAN',
     isPrimaryBridge: isBridge(a, b) && !backup && linkType !== VIRTUAL_LINK_TYPE,

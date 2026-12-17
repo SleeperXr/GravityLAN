@@ -35,19 +35,30 @@ const deviceOptions = computed(() => [
 ]);
 const keyOptions = computed(() => [{ value: null, label: t('ssh.dialog.choose_key') }, ...props.keys.map((k) => ({ value: k.id as number | null, label: `${k.name} (${k.key_type})` }))]);
 
-async function submit() {
-  error.value = null;
-  const selected = props.devices.find((d) => d.id === deviceId.value);
+/** The name typed, else the chosen device's label, else the host. */
+function profileName(): string {
+  const selected = targetMode.value === 'device' ? props.devices.find((d) => d.id === deviceId.value) : undefined;
+  return name.value.trim() || (selected ? deviceLabel(selected) : host.value.trim());
+}
+
+function buildPayload(): SshProfileInput {
+  const byDevice = targetMode.value === 'device';
   const payload: SshProfileInput = {
-    name: name.value.trim() || (targetMode.value === 'device' && selected ? deviceLabel(selected) : host.value.trim()),
-    device_id: targetMode.value === 'device' ? deviceId.value : null,
-    host: targetMode.value === 'host' ? host.value.trim() : null,
+    name: profileName(),
+    device_id: byDevice ? deviceId.value : null,
+    host: byDevice ? null : host.value.trim(),
     port: port.value,
     username: username.value.trim(),
     auth_method: authMethod.value,
     key_id: authMethod.value === 'key' ? keyId.value : null,
   };
   if (authMethod.value === 'password' && password.value) payload.password = password.value;
+  return payload;
+}
+
+async function submit() {
+  error.value = null;
+  const payload = buildPayload();
   busy.value = true;
   try {
     if (props.profile) await api.updateSshProfile(props.profile.id, payload);

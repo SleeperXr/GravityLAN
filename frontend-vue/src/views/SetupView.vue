@@ -161,18 +161,22 @@ function stage(value: number, key: string) {
   finishStatus.value = t(key);
 }
 
+function setupPayload() {
+  return {
+    dns_server: dnsServer.value || undefined,
+    admin_password: password.value,
+    subnets: !restored.value && scannedSubnets.value.length > 0 ? scannedSubnets.value : undefined,
+    restored: restored.value || undefined,
+  };
+}
+
 async function finish() {
   if (!canFinish.value) return;
   finishError.value = null;
   finishing.value = true;
   stage(10, 'setup.saving_configuration');
   try {
-    await api.completeSetup({
-      dns_server: dnsServer.value || undefined,
-      admin_password: password.value,
-      subnets: !restored.value && scannedSubnets.value.length > 0 ? scannedSubnets.value : undefined,
-      restored: restored.value || undefined,
-    });
+    await api.completeSetup(setupPayload());
   } catch (err) {
     // Stay in the wizard: without the saved password the dashboard can't be used
     finishing.value = false;

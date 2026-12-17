@@ -42,6 +42,13 @@ export function sshLogin(form: SshForm): AgentSshLogin {
   return { ssh_user, ssh_password, ssh_key, ssh_port };
 }
 
+type RunKind = 'deploy' | 'uninstall';
+
+const RUN_KEYS: Record<RunKind, { start: string; detail: string; ok: string; failed: string }> = {
+  deploy: { start: 'agent.deploying', detail: 'agent.connecting', ok: 'agent.deployed_title', failed: 'agent.deploy_failed_title' },
+  uninstall: { start: 'agent.uninstalling', detail: 'agent.removing', ok: 'agent.uninstalled_title', failed: 'agent.uninstall_failed_title' },
+};
+
 /**
  * Agent tab state (port of React editor/hooks.ts useAgentPanel). Lives in the editor so the
  * SSH form, the deploy log and the config draft survive switching tabs.
@@ -96,17 +103,18 @@ export function useAgentPanel(device: Ref<Device>, active: Ref<boolean>) {
 
   const log = (line: string) => deployLog.value.push(`[${formatDateTime(new Date(), { timeStyle: 'medium' })}] ${line}`);
 
-  async function run(kind: 'deploy' | 'uninstall') {
-    const target = `${device.value.display_name || device.value.hostname || device.value.ip} (${device.value.ip})`;
-    const ok =
-      kind === 'uninstall'
-        ? await confirm({ title: t('agent.uninstall'), message: `${t('agent.uninstall_confirm_long')}\n\n${target}`, danger: true, confirmLabel: t('agent.uninstall') })
-        : await confirm({ title: t('gv.agents.deploy_confirm_title'), message: t('gv.agents.deploy_confirm', { target }), confirmLabel: t('gv.agents.deploy_start') });
-    if (!ok) return;
-    const keys =
-      kind === 'deploy'
-        ? { start: 'agent.deploying', detail: 'agent.connecting', ok: 'agent.deployed_title', failed: 'agent.deploy_failed_title' }
-        : { start: 'agent.uninstalling', detail: 'agent.removing', ok: 'agent.uninstalled_title', failed: 'agent.uninstall_failed_title' };
+  function confirmRun(kind: RunKind): Promise<boolean> {
+    const d = device.value;
+    const target = `${d.display_name || d.hostname || d.ip} (${d.ip})`;
+    if (kind === 'uninstall') {
+      return confirm({ title: t('agent.uninstall'), message: `${t('agent.uninstall_confirm_long')}\n\n${target}`, danger: true, confirmLabel: t('agent.uninstall') });
+    }
+    return confirm({ title: t('gv.agents.deploy_confirm_title'), message: t('gv.agents.deploy_confirm', { target }), confirmLabel: t('gv.agents.deploy_start') });
+  }
+
+  async function run(kind: RunKind) {
+    if (!(await confirmRun(kind))) return;
+    const keys = RUN_KEYS[kind];
     deploying.value = true;
     showToast('info', t(keys.start), t(keys.detail, { ip: device.value.ip }));
     try {
@@ -114,15 +122,15 @@ export function useAgentPanel(device: Ref<Device>, active: Ref<boolean>) {
       const result = kind === 'deploy' ? await api.deployAgent(device.value.id, login) : await api.uninstallAgent(device.value.id, login);
       const message = result.error_code === 'host_key_changed' ? t('agent.host_key_changed', { ip: device.value.ip }) : result.message;
       log(message);
-      if (result.status === 'success') {
-        showToast('success', t(keys.ok), message);
-        form.ssh_password = '';
-        form.ssh_key = '';
-        form.sudo_password = '';
-        await loadStatus();
-      } else {
+      if (result.status !== 'success') {
         showToast('error', t(keys.failed), message);
+        return;
       }
+      showToast('success', t(keys.ok), message);
+      form.ssh_password = '';
+      form.ssh_key = '';
+      form.sudo_password = '';
+      await loadStatus();
     } catch (err) {
       const msg = (err as Error).message || t('agent.connection_failed');
       log(`${t('common.error').toUpperCase()}: ${msg}`);

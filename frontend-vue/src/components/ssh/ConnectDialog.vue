@@ -49,17 +49,28 @@ async function submit() {
     error.value = t('ssh.dialog.choose_key');
     return;
   }
+  if (save.value) await saveAndConnect();
+  else connectOnce();
+}
+
+/** Connect without saving anything. */
+function connectOnce() {
   const credentials = auth.value === 'key' ? { key_id: keyId.value! } : { password: password.value };
-  if (!save.value) {
-    emit(
-      'connect',
-      { device_id: props.device?.id, host: props.device ? undefined : host.value.trim(), port: port.value, username: username.value.trim(), ...credentials },
-      `${username.value.trim()}@${targetLabel.value}`,
-    );
-    return;
-  }
-  const authMethod: SshAuthMethod = auth.value === 'key' ? 'key' : storePassword.value ? 'password' : 'ask';
-  const input: SshProfileInput = {
+  emit(
+    'connect',
+    { device_id: props.device?.id, host: props.device ? undefined : host.value.trim(), port: port.value, username: username.value.trim(), ...credentials },
+    `${username.value.trim()}@${targetLabel.value}`,
+  );
+}
+
+/** How the saved connection signs in: its key, the stored password, or a prompt each time. */
+function savedAuthMethod(): SshAuthMethod {
+  if (auth.value === 'key') return 'key';
+  return storePassword.value ? 'password' : 'ask';
+}
+
+function profileInput(authMethod: SshAuthMethod): SshProfileInput {
+  return {
     name: name.value.trim() || targetLabel.value,
     device_id: props.device?.id ?? null,
     host: props.device ? null : host.value.trim(),
@@ -69,9 +80,14 @@ async function submit() {
     key_id: auth.value === 'key' ? keyId.value : null,
     password: authMethod === 'password' ? password.value : undefined,
   };
+}
+
+/** Save the connection, then connect through it. */
+async function saveAndConnect() {
+  const authMethod = savedAuthMethod();
   busy.value = true;
   try {
-    const profile = await api.createSshProfile(input);
+    const profile = await api.createSshProfile(profileInput(authMethod));
     emit('profileSaved');
     emit('connect', { profile_id: profile.id, password: authMethod === 'ask' ? password.value : undefined }, profile.name);
   } catch (err) {

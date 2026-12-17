@@ -166,25 +166,26 @@ export function handleTerminalShortcut(
 ): boolean {
   if (e.type !== 'keydown' || e.altKey || (!e.ctrlKey && !e.metaKey)) return true;
   const key = e.key.toLowerCase();
-  if (key === 'c') {
-    if (e.shiftKey) {
-      e.preventDefault?.();
-      actions.copy(false);
-      return false;
-    }
-    if (actions.hasSelection()) {
-      e.preventDefault?.();
-      actions.copy(true);
-      return false;
-    }
-    return !e.metaKey || e.ctrlKey;
-  }
-  if (key === 'v') {
-    if (e.shiftKey || (typeof navigator !== 'undefined' && Boolean(navigator.clipboard?.readText))) {
-      e.preventDefault?.();
-      actions.paste();
-    }
-    return false;
-  }
+  if (key === 'c') return copyShortcut(e, actions);
+  if (key === 'v') return pasteShortcut(e, actions);
   return true;
+}
+
+type ShortcutEvent = Parameters<typeof handleTerminalShortcut>[0];
+
+/** Ctrl+Shift+C always copies, Ctrl+C copies a selection, else it stays SIGINT (Cmd+C without selection: browser). */
+function copyShortcut(e: ShortcutEvent, actions: TerminalShortcutActions): boolean {
+  if (!e.shiftKey && !actions.hasSelection()) return !e.metaKey || e.ctrlKey;
+  e.preventDefault?.();
+  actions.copy(!e.shiftKey);
+  return false;
+}
+
+/** Paste through the Clipboard API where possible; else let the browser fire its native paste event. */
+function pasteShortcut(e: ShortcutEvent, actions: TerminalShortcutActions): boolean {
+  if (e.shiftKey || (typeof navigator !== 'undefined' && Boolean(navigator.clipboard?.readText))) {
+    e.preventDefault?.();
+    actions.paste();
+  }
+  return false;
 }

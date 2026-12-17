@@ -22,6 +22,17 @@ export function useLiveMetrics(deviceId: Ref<number>, enabled: Ref<boolean> = re
     socket = null;
   }
 
+  /** The newest stored sample, shown until the live socket sends one. */
+  async function loadLastSample(id: number, mine: number) {
+    try {
+      const history = await api.getAgentMetrics(id, 1);
+      const last = history.snapshots.at(-1);
+      if (mine === generation && last) metrics.value = toMetricsData(last as RawSample);
+    } catch {
+      // no stored sample yet
+    }
+  }
+
   async function start(id: number) {
     stop();
     const mine = generation;
@@ -32,14 +43,7 @@ export function useLiveMetrics(deviceId: Ref<number>, enabled: Ref<boolean> = re
       if (mine !== generation) return;
       active.value = status.is_active;
       if (!status.is_active) return;
-      try {
-        const history = await api.getAgentMetrics(id, 1);
-        if (mine === generation && history.snapshots.length > 0) {
-          metrics.value = toMetricsData(history.snapshots[history.snapshots.length - 1] as RawSample);
-        }
-      } catch {
-        // no stored sample yet
-      }
+      await loadLastSample(id, mine);
       if (mine !== generation) return;
       socket = createMetricsSocket(id, (msg) => {
         if (mine === generation) metrics.value = toMetricsData(unwrap(msg));
