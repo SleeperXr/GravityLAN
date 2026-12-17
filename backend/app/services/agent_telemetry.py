@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 from collections import defaultdict
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Dict
@@ -166,47 +167,60 @@ async def _verify_or_pin_host_uid(
     without ``host_uid`` is rejected too: whoever holds only the token (and not the host) cannot know
     the pinned value, and would otherwise get around the pin by leaving the field out.
     """
-    if not incoming_host_uid:
-        if agent_token.host_uid is None:
-            return
-        logger.warning(
-            "Agent report for device %d (from %s) carries no host identity although one is pinned; rejected.",
-            agent_token.device_id,
-            client_ip or "unknown",
-        )
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "This agent token is pinned to a host, but the report carries no host identity. "
-                "Use agent 0.3.18 or newer, or issue a new agent configuration for this device."
-            ),
-        )
     if agent_token.host_uid is None:
-        agent_token.host_uid = incoming_host_uid
-        agent_token.clear_pending_host()
+        if incoming_host_uid:
+            agent_token.host_uid = incoming_host_uid
+            agent_token.clear_pending_host()
         return
+    if not incoming_host_uid:
+        _reject_missing_host_uid(agent_token, client_ip)
     if hmac.compare_digest(agent_token.host_uid, incoming_host_uid):
         return
-
-    # The same foreign host reports every interval: only a new host or a new address is written
-    new_host = agent_token.pending_host_uid != incoming_host_uid
-    if new_host or agent_token.pending_host_ip != client_ip:
-        if new_host:
-            logger.warning(
-                "Agent host UID mismatch for device %d (from %s): parking host %s for manual confirmation.",
-                agent_token.device_id,
-                client_ip or "unknown",
-                host_uid_fingerprint(incoming_host_uid),
-            )
-            agent_token.pending_host_uid = incoming_host_uid
-            agent_token.pending_host_at = datetime.now(timezone.utc)
-        agent_token.pending_host_ip = client_ip
-        await db.commit()
-        dashboard_cache.invalidate_all()
+    await _park_foreign_host(db, agent_token, incoming_host_uid, client_ip)
     raise HTTPException(
         status_code=409,
         detail="Agent host identity changed. Confirm the new host in GravityLAN or revoke this agent token.",
     )
+
+
+def _reject_missing_host_uid(agent_token: AgentToken, client_ip: str | None) -> None:
+    """Refuse a report without host identity for a token that is pinned to a host."""
+    logger.warning(
+        "Agent report for device %d (from %s) carries no host identity although one is pinned; rejected.",
+        agent_token.device_id,
+        client_ip or "unknown",
+    )
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            "This agent token is pinned to a host, but the report carries no host identity. "
+            "Use agent 0.3.18 or newer, or issue a new agent configuration for this device."
+        ),
+    )
+
+
+async def _park_foreign_host(
+    db: AsyncSession, agent_token: AgentToken, incoming_host_uid: str, client_ip: str | None
+) -> None:
+    """Remember a host other than the pinned one for an admin to confirm.
+
+    The same foreign host reports every interval: only a new host or a new address is written.
+    """
+    new_host = agent_token.pending_host_uid != incoming_host_uid
+    if not new_host and agent_token.pending_host_ip == client_ip:
+        return
+    if new_host:
+        logger.warning(
+            "Agent host UID mismatch for device %d (from %s): parking host %s for manual confirmation.",
+            agent_token.device_id,
+            client_ip or "unknown",
+            host_uid_fingerprint(incoming_host_uid),
+        )
+        agent_token.pending_host_uid = incoming_host_uid
+        agent_token.pending_host_at = datetime.now(timezone.utc)
+    agent_token.pending_host_ip = client_ip
+    await db.commit()
+    dashboard_cache.invalidate_all()
 
 
 def host_uid_fingerprint(host_uid: str | None) -> str | None:
@@ -251,11 +265,7 @@ def _persist_device_metadata(db_token: AgentToken, device: Device, payload: Any)
     if getattr(db_token, "host_uid", None) is None and getattr(payload, "host_uid", None):
         db_token.host_uid = payload.host_uid
 
-    # Persist OS metadata reported by the agent (e.g. from /etc/os-release); empty values keep the old one
-    system = payload.system or {}
-    for key, column, limit in _OS_FIELDS:
-        if system.get(key):
-            setattr(db_token, column, str(system[key])[:limit])
+    _apply_os_fields(db_token, payload.system or {})
     if not device.has_agent:
         device.has_agent = True
         device.alert_offline = True
@@ -266,8 +276,22 @@ def _persist_device_metadata(db_token: AgentToken, device: Device, payload: Any)
         db_token.pending_at = None
 
 
+def _apply_os_fields(db_token: AgentToken, system: dict) -> None:
+    """Persist OS metadata reported by the agent (e.g. from /etc/os-release); empty values keep the old one."""
+    for key, column, limit in _OS_FIELDS:
+        if system.get(key):
+            setattr(db_token, column, str(system[key])[:limit])
+
+
+# What a report without a patch block stores
+_NO_PATCHES = SimpleNamespace(
+    patch_available=0, patch_security=0, patch_manager=None, reboot_required=False, major_upgrade_available=None,
+)
+
+
 def _build_metrics_row(db: AsyncSession, effective_device_id: int, payload: Any) -> DeviceMetrics:
     """Create a DeviceMetrics row from the agent payload."""
+    patches = payload.patches or _NO_PATCHES
     metrics = DeviceMetrics(
         device_id=effective_device_id,
         cpu_percent=payload.cpu_percent,
@@ -277,11 +301,11 @@ def _build_metrics_row(db: AsyncSession, effective_device_id: int, payload: Any)
         disk_json=json.dumps([d.model_dump() for d in payload.disk]) if payload.disk else None,
         temperature=payload.temperature,
         net_json=json.dumps(payload.network) if payload.network else None,
-        patch_available=payload.patches.patch_available if payload.patches else 0,
-        patch_security=payload.patches.patch_security if payload.patches else 0,
-        patch_manager=payload.patches.patch_manager if payload.patches else None,
-        reboot_required=payload.patches.reboot_required if payload.patches else False,
-        major_upgrade_available=payload.patches.major_upgrade_available if payload.patches else None,
+        patch_available=patches.patch_available,
+        patch_security=patches.patch_security,
+        patch_manager=patches.patch_manager,
+        reboot_required=patches.reboot_required,
+        major_upgrade_available=patches.major_upgrade_available,
     )
     db.add(metrics)
     return metrics
@@ -447,10 +471,8 @@ def _bucket_snapshot(epoch: int, points: list[MetricPoint]) -> dict:
     def avg(attr: str) -> float:
         return sum(getattr(p, attr) * p.samples for p in points) / weight
 
-    temp_weight = sum(p.temp_count for p in points)
-    avg_temp = sum(p.temp_avg * p.temp_count for p in points if p.temp_avg is not None) / temp_weight if temp_weight else None
-    disk_json = next((p.disk_json for p in reversed(points) if p.disk_json), None)
-    net_json = next((p.net_json for p in reversed(points) if p.net_json), None)
+    disk_json = _newest(points, "disk_json")
+    net_json = _newest(points, "net_json")
     return {
         "cpu_percent": avg("cpu_avg"),
         "ram": {
@@ -459,10 +481,23 @@ def _bucket_snapshot(epoch: int, points: list[MetricPoint]) -> dict:
             "percent": avg("ram_percent_avg"),
         },
         "disk": json.loads(disk_json) if disk_json else [],
-        "temperature": avg_temp,
+        "temperature": _weighted_temperature(points),
         "network": json.loads(net_json) if net_json else {},
         "timestamp": datetime.fromtimestamp(epoch, tz=timezone.utc),
     }
+
+
+def _weighted_temperature(points: list[MetricPoint]) -> float | None:
+    """Mean temperature over every report that carried one, or None when none did."""
+    temp_weight = sum(p.temp_count for p in points)
+    if not temp_weight:
+        return None
+    return sum(p.temp_avg * p.temp_count for p in points if p.temp_avg is not None) / temp_weight
+
+
+def _newest(points: list[MetricPoint], attr: str):
+    """The newest non-empty value of ``attr`` among the points, or None."""
+    return next((getattr(p, attr) for p in reversed(points) if getattr(p, attr)), None)
 
 
 def _is_agent_active(token: AgentToken, now: datetime, interval: int | None = None) -> bool:
@@ -475,6 +510,26 @@ def _metric_naive_utc(m) -> datetime:
     return ensure_utc(ts).replace(tzinfo=None) if getattr(ts, "tzinfo", None) else ts
 
 
+def _effective_interval(interval: int | None) -> int:
+    """The agent's report interval in seconds, or the default one when unknown."""
+    return interval if (interval and interval > 0) else DEFAULT_INTERVAL
+
+
+def _window_coverage(start: datetime, end: datetime, metrics: list, eff_interval: int) -> float | None:
+    """Received vs. expected reports (%) in ``[start, end)``; None for an empty window or no reports."""
+    if end <= start:
+        return None
+    start_naive = start.replace(tzinfo=None)
+    end_naive = end.replace(tzinfo=None)
+    count = sum(1 for m in metrics if start_naive <= _metric_naive_utc(m) < end_naive)
+    if count == 0:
+        return None
+    expected = (end - start).total_seconds() / eff_interval
+    if expected <= 0:
+        return None
+    return min(100.0, (count / expected) * 100.0)
+
+
 def _compute_uptime_pct(
     token: AgentToken, now: datetime, cutoff_24h: datetime, device_metrics_24h: list, interval: int | None = None,
 ) -> float | None:
@@ -484,25 +539,9 @@ def _compute_uptime_pct(
     host installation timestamp). Measures reporting coverage rather than guaranteed host availability.
     Returns ``None`` when the observation window has not started or holds zero reports.
     """
-    now_utc = ensure_utc(now)
     cutoff_utc = ensure_utc(cutoff_24h)
-    agent_birth = ensure_utc(token.created_at) or cutoff_utc
-    start = max(cutoff_utc, agent_birth)
-    end = now_utc
-    if end <= start:
-        return None
-
-    start_naive = start.replace(tzinfo=None)
-    end_naive = end.replace(tzinfo=None)
-    day_count = sum(1 for m in device_metrics_24h if start_naive <= _metric_naive_utc(m) < end_naive)
-    if day_count == 0:
-        return None
-
-    eff_interval = interval if (interval and interval > 0) else DEFAULT_INTERVAL
-    expected = (end - start).total_seconds() / eff_interval
-    if expected <= 0:
-        return None
-    return min(100.0, (day_count / expected) * 100.0)
+    start = max(cutoff_utc, ensure_utc(token.created_at) or cutoff_utc)
+    return _window_coverage(start, ensure_utc(now), device_metrics_24h, _effective_interval(interval))
 
 
 def _compute_uptime_history(
@@ -517,27 +556,14 @@ def _compute_uptime_history(
     now_utc = ensure_utc(now)
     cutoff_utc = ensure_utc(cutoff_24h)
     agent_birth = ensure_utc(token.created_at) or cutoff_utc
-    eff_interval = interval if (interval and interval > 0) else DEFAULT_INTERVAL
-    uptime_history: list[float | None] = []
+    eff_interval = _effective_interval(interval)
+    history: list[float | None] = []
     for h in range(24):
         h_start = cutoff_utc + timedelta(hours=h)
-        h_end = h_start + timedelta(hours=1)
         start = max(h_start, agent_birth)
-        end = min(h_end, now_utc)
-        if end <= start:
-            uptime_history.append(None)
-            continue
-
-        start_naive = start.replace(tzinfo=None)
-        end_naive = end.replace(tzinfo=None)
-        h_count = sum(1 for m in device_metrics_24h if start_naive <= _metric_naive_utc(m) < end_naive)
-        if h_count == 0:
-            uptime_history.append(None)
-            continue
-
-        expected = (end - start).total_seconds() / eff_interval
-        uptime_history.append(min(100.0, (h_count / expected) * 100.0) if expected > 0 else None)
-    return uptime_history
+        end = min(h_start + timedelta(hours=1), now_utc)
+        history.append(_window_coverage(start, end, device_metrics_24h, eff_interval))
+    return history
 
 
 def _build_agent_summary(device: Device, token: AgentToken, last_m: DeviceMetrics | None, m_count: int, is_active: bool, uptime_pct: float | None, uptime_history: list[float | None]) -> AgentSummary:
@@ -585,6 +611,35 @@ _NO_METRICS = SimpleNamespace(
 )
 
 
+@dataclass
+class _OverviewTotals:
+    """Running totals of the agents overview."""
+
+    authorized_count: int = 0
+    active_count: int = 0
+    total_metrics_count: int = 0
+    cpu_vals: list[float] = field(default_factory=list)
+    ram_vals: list[float] = field(default_factory=list)
+
+    def add_active(self, last_m: DeviceMetrics | None) -> None:
+        """Count an active agent; its latest CPU and RAM go into the averages."""
+        self.active_count += 1
+        if last_m is None:
+            return
+        if last_m.cpu_percent is not None:
+            self.cpu_vals.append(last_m.cpu_percent)
+        if last_m.ram_percent is not None:
+            self.ram_vals.append(last_m.ram_percent)
+
+
+def _group_by_device(metrics: list[DeviceMetrics]) -> dict[int, list[DeviceMetrics]]:
+    """Metric rows grouped by device, in their original order."""
+    grouped: dict[int, list[DeviceMetrics]] = defaultdict(list)
+    for m in metrics:
+        grouped[m.device_id].append(m)
+    return grouped
+
+
 def assemble_agents_overview_data(
     device_ids: list[int],
     device_map: dict[int, Device],
@@ -596,52 +651,39 @@ def assemble_agents_overview_data(
     intervals: dict[int, int] | None = None,
 ) -> tuple[list[AgentSummary], int, int, int, float, float]:
     """Aggregate metrics and calculate averages for all agent devices in one pass."""
-    metrics_by_device: dict[int, list[DeviceMetrics]] = defaultdict(list)
-    for m in all_24h_metrics:
-        metrics_by_device[m.device_id].append(m)
+    metrics_by_device = _group_by_device(all_24h_metrics)
     intervals = intervals or {}
-
+    totals = _OverviewTotals()
     agents_list: list[AgentSummary] = []
-    authorized_count = 0
-    total_metrics_count = 0
-    cpu_vals: list[float] = []
-    ram_vals: list[float] = []
-    active_count = 0
 
     for device_id in device_ids:
         token = token_map[device_id]
-        authorized = has_active_token(token)
-        device_metrics_24h = metrics_by_device[device_id] if authorized else []
-        last_m = next(iter(device_metrics_24h), None)
-        m_count = total_count_map.get(device_id, 0) if authorized else 0
-
-        if authorized:
-            authorized_count += 1
-            total_metrics_count += m_count
-
-        is_active = _is_agent_active(token, now, intervals.get(device_id))
-        if is_active:
-            active_count += 1
-            if last_m is not None:
-                if last_m.cpu_percent is not None:
-                    cpu_vals.append(last_m.cpu_percent)
-                if last_m.ram_percent is not None:
-                    ram_vals.append(last_m.ram_percent)
-
         interval = intervals.get(device_id)
-        if authorized:
+        uptime_pct: float | None = None
+        uptime_history: list[float | None] = []
+        device_metrics_24h: list[DeviceMetrics] = []
+        m_count = 0
+        if has_active_token(token):
+            device_metrics_24h = metrics_by_device[device_id]
+            m_count = total_count_map.get(device_id, 0)
+            totals.authorized_count += 1
+            totals.total_metrics_count += m_count
             uptime_pct = _compute_uptime_pct(token, now, cutoff_24h, device_metrics_24h, interval)
             uptime_history = _compute_uptime_history(token, now, cutoff_24h, device_metrics_24h, interval)
-        else:
-            uptime_pct = None
-            uptime_history = []
+
+        last_m = next(iter(device_metrics_24h), None)
+        is_active = _is_agent_active(token, now, interval)
+        if is_active:
+            totals.add_active(last_m)
         agents_list.append(
             _build_agent_summary(device_map[device_id], token, last_m, m_count, is_active, uptime_pct, uptime_history)
         )
 
-    avg_cpu = _average(sum(cpu_vals), len(cpu_vals))
-    avg_ram = _average(sum(ram_vals), len(ram_vals))
-    return agents_list, authorized_count, active_count, total_metrics_count, avg_cpu, avg_ram
+    avg_cpu = _average(sum(totals.cpu_vals), len(totals.cpu_vals))
+    avg_ram = _average(sum(totals.ram_vals), len(totals.ram_vals))
+    return (
+        agents_list, totals.authorized_count, totals.active_count, totals.total_metrics_count, avg_cpu, avg_ram
+    )
 
 
 def _average(total: float, count: int) -> float:
