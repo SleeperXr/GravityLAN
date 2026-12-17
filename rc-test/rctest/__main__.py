@@ -166,9 +166,9 @@ def _manual_items(module) -> list[Item]:
 def _ask_in_lab(ctx: Context, lab: Lab, out: Path, run_id: str, pending: list[Item]) -> None:
     """Point the user at the running lab, then ask the manual checks."""
     # The throwaway lab password goes to a file, not the console (and so not into CI or terminal logs)
-    secret = out / "lab-password.txt"
-    secret.write_text(ctx.password + "\n", encoding="utf-8")
-    host_path = f"rc-test/out/{run_id}/lab-password.txt" if lab.in_container() else str(secret)
+    password_file = out / "lab-password.txt"
+    password_file.write_text(ctx.password + "\n", encoding="utf-8")
+    host_path = f"rc-test/out/{run_id}/lab-password.txt" if lab.in_container() else str(password_file)
     print(f"\nThe lab is still running. Open in your browser; the password is in {host_path}:")
     print("  fresh install    http://127.0.0.1:18080\n  upgraded         http://127.0.0.1:18081\n  restored backup  http://127.0.0.1:18082")
     ask(pending)
