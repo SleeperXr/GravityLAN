@@ -17,8 +17,8 @@ it into an enterprise platform (SIEM export, signed audit trails, network access
 | 3 · Events | Reliable notifications about new devices and changes | ✅ done |
 | 4 · Road to 1.0 | The scope stands, the interfaces are stable, updates no longer break a setup | 🟡 planned |
 
-**Release state:** `:latest` is 0.8.0, the rc.3 image (`90bf9fc`) re-tagged on 2026-11-25. `:next` is 0.8.1-rc.1, tagged
-on 2026-11-29; it migrates the database and changes how agents report, so it stays on `:next` for at least seven days.
+**Release state:** `:latest` is 0.8.1, the rc.3 image (`cbdad41` on `release/0.8`) re-tagged on 2026-12-17; `:next` is
+still 0.8.1-rc.3, the same image. Everything merged to `main` after the 0.8 branch point is `[Unreleased]` and goes into 0.9.
 
 ## Phase 0 · Release foundation ✅
 

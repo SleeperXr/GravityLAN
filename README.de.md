@@ -9,7 +9,7 @@ Selbst gehostetes Netzwerk-Radar, Geräteinventar, interaktiver Orbit-Netzplan u
 
 **[English](README.md)** · **Deutsch**
 
-[![Release](https://img.shields.io/badge/release-v0.8.1--rc-3DB8F5?style=flat-square&labelColor=151A21)](https://github.com/SleeperXr/GravityLAN/releases)
+[![Release](https://img.shields.io/badge/release-v0.8.1-3DB8F5?style=flat-square&labelColor=151A21)](https://github.com/SleeperXr/GravityLAN/releases)
 [![Agent](https://img.shields.io/badge/agent-v0.3.18-3DB8F5?style=flat-square&labelColor=151A21)](docs/linux-agent.md#deutsch)
 [![CI](https://img.shields.io/github/actions/workflow/status/SleeperXr/GravityLAN/ci.yml?branch=main&style=flat-square&labelColor=151A21&label=CI)](https://github.com/SleeperXr/GravityLAN/actions/workflows/ci.yml)
 [![Docker Pulls](https://img.shields.io/docker/pulls/sleeperxr/gravitylan?style=flat-square&labelColor=151A21&color=3DB8F5&logo=docker&logoColor=white)](https://hub.docker.com/r/sleeperxr/gravitylan)
@@ -56,7 +56,7 @@ docker run -d --name gravitylan --hostname gravitylan \
   sleeperxr/gravitylan:latest
 ```
 
-*Image-Tags:* `:latest` ist das aktuelle Release (siehe [Releases](https://github.com/SleeperXr/GravityLAN/releases)), `:X.Y.Z` hält eine feste Version, und `:next` ist der neueste Release-Candidate, für Tester.
+*Image-Tags:* `:latest` ist das aktuelle Release, derzeit **`0.8.1`** (siehe [Releases](https://github.com/SleeperXr/GravityLAN/releases)), `:X.Y.Z` hält eine feste Version, und `:next` ist der neueste Release-Candidate, für Tester.
 
 Öffne `http://<dein-host>:8000` und schließe den Setup-Wizard ab: Er erkennt lokale Subnetze, startet den ersten Scan (oder spielt ein JSON-Backup ein) und legt das Admin-Passwort fest.
 
