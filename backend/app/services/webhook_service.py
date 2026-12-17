@@ -221,30 +221,44 @@ async def _vet_target(url: str) -> tuple[str | None, str | None]:
         return str(e), None
 
     parsed = urlparse(url)
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
     try:
         host = _ascii_host(url)
     except (httpx.InvalidURL, UnicodeError):
         return f"{parsed.hostname} is not a valid host name", None
-    # A name that does not resolve right now (DNS server restarting) is a failed attempt that the
-    # outbox retries, not a blocked target: raised like httpx's own connect errors
-    try:
-        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    except (socket.gaierror, UnicodeError) as e:
-        raise httpx.ConnectError(f"{host} could not be resolved") from e
-    addresses = []
-    for *_, sockaddr in infos:
-        try:
-            addresses.append(ipaddress.ip_address(sockaddr[0].split("%", 1)[0]))
-        except ValueError:
-            continue
-    for addr in addresses:
-        if is_blocked_webhook_ip(addr):
-            return f"{host} resolves to {addr}, a loopback, link-local or metadata address", None
+    addresses = await _resolve_addresses(host, parsed.port or _default_port(parsed.scheme))
+    blocked = next((addr for addr in addresses if is_blocked_webhook_ip(addr)), None)
+    if blocked is not None:
+        return f"{host} resolves to {blocked}, a loopback, link-local or metadata address", None
     if not addresses:
         raise httpx.ConnectError(f"{host} could not be resolved")
     ipv4 = [a for a in addresses if a.version == 4]
     return None, str((ipv4 or addresses)[0])
+
+
+def _default_port(scheme: str) -> int:
+    """The port a URL of this scheme uses without one."""
+    return 443 if scheme == "https" else 80
+
+
+def _parse_sockaddr_ip(sockaddr) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """The address of a getaddrinfo result without an IPv6 zone, or None when it is none."""
+    try:
+        return ipaddress.ip_address(sockaddr[0].split("%", 1)[0])
+    except ValueError:
+        return None
+
+
+async def _resolve_addresses(host: str, port: int) -> list:
+    """Every address ``host`` resolves to right now.
+
+    A name that does not resolve right now (DNS server restarting) is a failed attempt that the
+    outbox retries, not a blocked target: raised like httpx's own connect errors.
+    """
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError) as e:
+        raise httpx.ConnectError(f"{host} could not be resolved") from e
+    return [addr for *_, sockaddr in infos if (addr := _parse_sockaddr_ip(sockaddr)) is not None]
 
 
 def _ascii_host(url: str) -> str:
@@ -276,23 +290,30 @@ async def _blocked_target_reason(url: str) -> str | None:
     return (await _vet_target(url))[0]
 
 
+def _bracketed(host: str) -> str:
+    """An IPv6 literal in brackets, as URLs and Host headers write it; other hosts unchanged."""
+    return f"[{host}]" if ":" in host else host
+
+
+def _with_port(host: str, port: int | None) -> str:
+    return f"{host}:{port}" if port else host
+
+
 def _pinned_request(url: str, address: str, headers: dict[str, str] | None) -> tuple[str, dict[str, str], dict]:
     """The URL with ``address`` as host, plus the headers and extensions that keep the original name:
     Host for the server and, over HTTPS, the TLS server name, so the certificate is still checked
     against the host name and not the address."""
     parsed = urlparse(url)
-    host = f"[{address}]" if ":" in address else address
     # The port only when it is not the scheme's default, as httpx writes the Host header
-    port = parsed.port if parsed.port not in (None, 443 if parsed.scheme == "https" else 80) else None
-    netloc = f"{host}:{port}" if port else host
+    port = parsed.port if parsed.port not in (None, _default_port(parsed.scheme)) else None
+    netloc = _with_port(_bracketed(address), port)
     # Credentials in the URL (user:pass@) stay: httpx turns them into the Authorization header
     if "@" in parsed.netloc:
         netloc = parsed.netloc.rsplit("@", 1)[0] + "@" + netloc
     # Header values and the TLS server name are ASCII: the same punycode name httpx and the DNS lookup use
     name = _ascii_host(url)
-    name_in_host = f"[{name}]" if ":" in name else name  # an IPv6 literal keeps its brackets
     pinned_headers = dict(headers or {})
-    pinned_headers["Host"] = f"{name_in_host}:{port}" if port else name_in_host
+    pinned_headers["Host"] = _with_port(_bracketed(name), port)  # an IPv6 literal keeps its brackets
     # The pool keeps connections by address: one opened for another name on the same address
     # (two webhooks behind one reverse proxy) would carry this request without a TLS check for it
     pinned_headers["Connection"] = "close"
