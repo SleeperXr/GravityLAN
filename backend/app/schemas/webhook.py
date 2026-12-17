@@ -37,7 +37,12 @@ def check_webhook_url(url: str) -> str:
     except ValueError:
         raise ValueError("Invalid port in URL")
 
-    host = parsed.hostname.rstrip(".")
+    _check_webhook_host(parsed.hostname.rstrip("."))
+    return url
+
+
+def _check_webhook_host(host: str) -> None:
+    """Refuse localhost, numeric IPv4 spellings and blocked addresses as a webhook host."""
     if host == "localhost" or host.endswith(".localhost"):
         raise ValueError("Webhooks must not target localhost; use the host's LAN address")
     try:
@@ -48,10 +53,9 @@ def check_webhook_url(url: str) -> str:
         last_label = host.rsplit(".", 1)[-1]
         if last_label.isdigit() or last_label.startswith("0x"):
             raise ValueError("Use a dotted IPv4 address or a host name")
-        return url
+        return
     if is_blocked_webhook_ip(ip):
         raise ValueError("Webhooks must not target loopback, link-local or cloud metadata addresses")
-    return url
 
 
 class WebhookSubscriptionCreate(BaseModel):

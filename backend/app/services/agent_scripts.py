@@ -58,30 +58,45 @@ def _server_url_from_ip(ip: str) -> str:
 
 async def _detect_server_url(db: AsyncSession) -> str:
     """Resolve the server URL from settings, falling back to local IP detection."""
-    from app.models.setting import Setting
     from app.api.settings import check_server_url
 
-    # Check for server_url_override (used by the settings UI) or server.url (used in API/tests)
-    res = await db.execute(select(Setting).where(Setting.key.in_(("server_url_override", "server.url"))))
-    setting_val = None
-    if hasattr(res, "scalars"):
-        try:
-            settings_map = {s.key: s.value for s in res.scalars().all() if s and s.value}
-            setting_val = settings_map.get("server_url_override") or settings_map.get("server.url")
-        except Exception:
-            pass
-    if not setting_val and hasattr(res, "scalar_one_or_none"):
-        mock_setting = res.scalar_one_or_none()
-        if mock_setting:
-            setting_val = getattr(mock_setting, "value", None)
-
+    setting_val = await _configured_server_url(db)
     if setting_val:
         try:
             check_server_url(setting_val)
             return setting_val.rstrip("/")
         except ValueError as e:
             logger.warning("Ignoring unsafe server URL setting (%s); falling back to auto-detection", e)
+    return _auto_server_url()
 
+
+def _url_from_rows(res) -> str | None:
+    """server_url_override (used by the settings UI), else server.url (used in API/tests), from the result rows."""
+    if not hasattr(res, "scalars"):
+        return None
+    try:
+        settings_map = {s.key: s.value for s in res.scalars().all() if s and s.value}
+    except Exception as exc:  # a test double without real rows
+        logger.debug("Server URL settings unreadable as rows: %s", exc)
+        return None
+    return settings_map.get("server_url_override") or settings_map.get("server.url")
+
+
+async def _configured_server_url(db: AsyncSession) -> str | None:
+    """The server URL set under Settings, if any."""
+    from app.models.setting import Setting
+
+    res = await db.execute(select(Setting).where(Setting.key.in_(("server_url_override", "server.url"))))
+    setting_val = _url_from_rows(res)
+    if not setting_val and hasattr(res, "scalar_one_or_none"):
+        mock_setting = res.scalar_one_or_none()
+        if mock_setting:
+            setting_val = getattr(mock_setting, "value", None)
+    return setting_val
+
+
+def _auto_server_url() -> str:
+    """The URL of the best local interface, else localhost on the configured port."""
     from app.scanner.utils import get_local_subnets
     best = _pick_best_subnet(get_local_subnets())
     if best:
