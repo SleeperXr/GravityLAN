@@ -114,13 +114,12 @@ const joins = (l: OrbitLink, a: number, b: number) =>
 
 /** Primary links from ``id`` to other stars and hubs it hung on; links to its own child hubs stay. */
 function staleLinkIds(links: OrbitLink[], id: number, parentId: number, view: ArrangeView): number[] {
-  const stale: number[] = [];
-  for (const l of links) {
-    if (isBackupLink(l) || (l.source_id !== id && l.target_id !== id)) continue;
-    const other = l.source_id === id ? l.target_id : l.source_id;
-    if (other !== parentId && view.isHub(other) && view.parentOf(other) !== id) stale.push(l.id);
-  }
-  return stale;
+  // A link to a hub that hangs on this device is one of its children: it stays
+  const leadsAway = (other: number) => other !== parentId && view.isHub(other) && view.parentOf(other) !== id;
+  return links
+    .filter((l) => !isBackupLink(l) && (l.source_id === id || l.target_id === id))
+    .filter((l) => leadsAway(l.source_id === id ? l.target_id : l.source_id))
+    .map((l) => l.id);
 }
 
 /** Virtual for a host and its guest, WLAN when an access point or a WLAN client is involved, else 1GbE. */

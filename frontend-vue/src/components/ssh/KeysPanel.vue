@@ -8,7 +8,7 @@ import Badge from '@/components/ui/Badge.vue';
 import Input from '@/components/ui/Input.vue';
 import Textarea from '@/components/ui/Textarea.vue';
 import { copyText } from '@/lib/clipboard';
-import { confirmAction } from '@/composables/useConfirm';
+import { confirmThen } from '@/composables/useConfirm';
 import { useToast } from '@/composables/useToast';
 import { formatDateTime, t } from '@/i18n';
 
@@ -79,15 +79,14 @@ async function copyPublicKey(key: SshKey) {
 }
 
 async function remove(key: SshKey) {
-  const ok = await confirmAction({ title: t('common.delete'), message: t('ssh.keys.delete_confirm', { name: key.name }), confirmLabel: t('common.delete'), danger: true });
-  if (!ok) return;
-  try {
-    await api.deleteSshKey(key.id);
-    if (generated.value?.id === key.id) generated.value = null;
-    emit('changed');
-  } catch (err) {
-    showToast('error', t('ssh.keys.title'), (err as Error).message);
-  }
+  const removed = await confirmThen(
+    { title: t('common.delete'), message: t('ssh.keys.delete_confirm', { name: key.name }), confirmLabel: t('common.delete'), danger: true },
+    () => api.deleteSshKey(key.id),
+    (message) => showToast('error', t('ssh.keys.title'), message),
+  );
+  if (!removed) return;
+  if (generated.value?.id === key.id) generated.value = null;
+  emit('changed');
 }
 </script>
 

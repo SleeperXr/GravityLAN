@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import { useRoute } from 'vue-router';
 import { Search } from 'lucide-vue-next';
-import { NAV_ITEMS, lineInk, lineVar } from './navigation';
+import { NAV_ITEMS, lineSignStyle } from './navigation';
 import NavPreferences from './NavPreferences.vue';
 import { commandPaletteOpen } from '@/lib/commandSearch';
 import { t } from '@/i18n';
@@ -60,11 +60,7 @@ const activeId = computed(() => route.meta.navId as string | undefined);
         />
         <span
           class="relative grid size-[26px] shrink-0 place-items-center rounded-[7px] transition-colors"
-          :style="
-            activeId === item.id
-              ? { background: lineVar(item), color: '#0c0f14' }
-              : { background: `color-mix(in oklab, ${lineVar(item)} 16%, transparent)`, color: lineInk(item) }
-          "
+          :style="lineSignStyle(item, activeId === item.id)"
           aria-hidden="true"
         >
           <component :is="item.icon" class="size-[15px]" :stroke-width="activeId === item.id ? 2.4 : 2" />

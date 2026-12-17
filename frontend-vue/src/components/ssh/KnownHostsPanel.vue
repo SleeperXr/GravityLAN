@@ -4,7 +4,7 @@ import { api } from '@/api/client';
 import type { SshKnownHost } from '@/types';
 import Button from '@/components/ui/Button.vue';
 import Badge from '@/components/ui/Badge.vue';
-import { confirmAction } from '@/composables/useConfirm';
+import { confirmThen } from '@/composables/useConfirm';
 import { useToast } from '@/composables/useToast';
 import { formatDateTime, t } from '@/i18n';
 
@@ -17,14 +17,12 @@ const when = (value: string | null) => (value ? formatDateTime(value.endsWith('Z
 
 async function remove(entry: SshKnownHost) {
   const host = `${entry.host}:${entry.port}`;
-  const ok = await confirmAction({ title: t('ssh.known_hosts.remove'), message: t('ssh.known_hosts.delete_confirm', { host }), confirmLabel: t('ssh.known_hosts.remove'), danger: true });
-  if (!ok) return;
-  try {
-    await api.deleteSshKnownHost(entry.id);
-    emit('changed');
-  } catch (err) {
-    showToast('error', t('ssh.known_hosts.title'), (err as Error).message);
-  }
+  const removed = await confirmThen(
+    { title: t('ssh.known_hosts.remove'), message: t('ssh.known_hosts.delete_confirm', { host }), confirmLabel: t('ssh.known_hosts.remove'), danger: true },
+    () => api.deleteSshKnownHost(entry.id),
+    (message) => showToast('error', t('ssh.known_hosts.title'), message),
+  );
+  if (removed) emit('changed');
 }
 </script>
 

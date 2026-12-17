@@ -63,12 +63,19 @@ export function parseDesign(text: string): ParseResult {
   if (raw === 'not_json' || raw === 'not_object') return fail(raw);
 
   const name = typeof raw.name === 'string' ? raw.name.trim() : '';
-  if (!name || name.length > MAX_NAME) return fail('name', { max: MAX_NAME });
-  if (raw.base !== 'dark' && raw.base !== 'light') return fail('base');
+  const headerError = checkHeader(name, raw);
+  if (headerError) return headerError;
   if (!isPlainObject(raw.colors)) return fail('colors');
   const checked = checkColors(raw.colors);
   if ('error' in checked) return { ok: false, error: checked.error };
-  return { ok: true, theme: { name, base: raw.base, colors: checked.colors } };
+  return { ok: true, theme: { name, base: raw.base as CustomTheme['base'], colors: checked.colors } };
+}
+
+/** The name (1..MAX_NAME characters) and the base (dark or light). */
+function checkHeader(name: string, raw: Record<string, unknown>): ParseResult | null {
+  if (!name || name.length > MAX_NAME) return fail('name', { max: MAX_NAME });
+  if (raw.base !== 'dark' && raw.base !== 'light') return fail('base');
+  return null;
 }
 
 const fail = (key: DesignError['key'], params?: DesignError['params']): ParseResult => ({
