@@ -246,6 +246,14 @@ HEALTH_WINDOWS: dict[str, timedelta] = {
 }
 
 
+def _preloaded_totals(device_ids: list[int], points: dict[int, list[HealthPoint]]) -> dict[int, tuple[int, int]]:
+    """(online, samples) per device from already loaded health points."""
+    return {
+        dev_id: (sum(p.online for p in pts), sum(p.samples for p in pts))
+        for dev_id in device_ids if (pts := points.get(dev_id, []))
+    }
+
+
 async def load_health_window_uptimes(
     db: AsyncSession,
     device_ids: list[int],
@@ -273,10 +281,7 @@ async def load_health_window_uptimes(
 
     for period_key, delta in HEALTH_WINDOWS.items():
         if period_key == preloaded_period and preloaded_points is not None:
-            totals = {
-                dev_id: (sum(p.online for p in pts), sum(p.samples for p in pts))
-                for dev_id in device_ids if (pts := preloaded_points.get(dev_id, []))
-            }
+            totals = _preloaded_totals(device_ids, preloaded_points)
         else:
             plan = plan_segments(now - delta, choose_resolution(delta, retention), coverage)
             totals = await _window_totals(db, device_ids, plan)

@@ -142,6 +142,15 @@ async def _append_foreign_macs(hosts: list[dict], ip: str, macs: set[str], entri
     return len(new_macs)
 
 
+async def _record_answer(hosts: list[dict], ip: str, macs: set, documented_mac: str) -> int:
+    """Mark the host verified when only its documented MAC answered, else append the foreign ones."""
+    entries = [h for h in hosts if h.get("ip") == ip]
+    if macs == {documented_mac}:
+        _mark_verified(entries, documented_mac)
+        return 0
+    return await _append_foreign_macs(hosts, ip, macs, entries)
+
+
 async def _add_duplicate_answers(hosts: list[dict], cancel_event: asyncio.Event | None) -> int:
     if not arping_path():
         return 0
@@ -155,13 +164,9 @@ async def _add_duplicate_answers(hosts: list[dict], cancel_event: asyncio.Event 
 
     added = 0
     for ip, macs in answers.items():
-        if not macs:
-            continue  # quiet this time: proves nothing either way
-        entries = [h for h in hosts if h.get("ip") == ip]
-        if macs == {documented[ip]}:
-            _mark_verified(entries, documented[ip])
-        else:
-            added += await _append_foreign_macs(hosts, ip, macs, entries)
+        # a quiet address proves nothing either way
+        if macs:
+            added += await _record_answer(hosts, ip, macs, documented[ip])
     if added:
         logger.info("Scan: arping heard %d further MAC(s) at monitored addresses", added)
     return added

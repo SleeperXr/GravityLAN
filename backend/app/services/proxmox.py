@@ -373,18 +373,23 @@ class _ApplyCounts:
     attached: int = 0
 
 
+async def _rename_status(db, device, name: str, old_name: str | None, counts: "_ApplyCounts") -> str:
+    """Rename a monitored device to the guest name; "host" without a device, else "device" or "renamed"."""
+    if not device:
+        return "host"
+    if await _rename_device(db, device, name, old_name):
+        counts.renamed += 1
+        return "renamed"
+    return "device"
+
+
 async def _apply_entry(db, ip: str, entry: dict, old_entry: dict, devices: dict, discovered: dict,
                        node_devices: dict, counts: _ApplyCounts) -> str:
     """Apply one guest address to the device and discovered host there; returns its report status."""
     name = entry["name"]
     old_name = old_entry.get("name") if old_entry.get("guest") == entry["guest"] else None
     device = devices.get(ip)
-    status = "host"
-    if device:
-        status = "device"
-        if await _rename_device(db, device, name, old_name):
-            counts.renamed += 1
-            status = "renamed"
+    status = await _rename_status(db, device, name, old_name, counts)
     node_device = node_devices.get(entry["node"])
     if node_device is not None:
         entry["host_id"] = node_device.id  # also used when the guest is added to the dashboard later

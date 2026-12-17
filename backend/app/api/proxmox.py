@@ -29,11 +29,14 @@ def _plain_https_url(value: str):
         _ = parsed.port  # raises ValueError for a port out of range
     except ValueError:
         return None
+    return parsed if _is_bare_api_address(parsed) else None
+
+
+def _is_bare_api_address(parsed) -> bool:
+    """True for an https URL with a host, the API path at most, and no credentials, query or fragment."""
     if parsed.scheme != "https" or not parsed.hostname or parsed.path not in ("", "/api2/json"):
-        return None
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        return None
-    return parsed
+        return False
+    return not (parsed.username or parsed.password or parsed.query or parsed.fragment)
 
 
 class ProxmoxSettings(BaseModel):
@@ -94,7 +97,7 @@ def _target_changed(body: ProxmoxSettings, connection: ProxmoxIntegration) -> bo
 def _check_complete(body: ProxmoxSettings, connection: ProxmoxIntegration | None, secret: str) -> None:
     """Refuse an enabled connection without address, token ID or secret, and a stored secret for another target."""
     stored = bool(connection and connection.encrypted_secret)
-    if body.enabled and (not body.url or not body.token_id or not (secret or stored)):
+    if body.enabled and not all((body.url, body.token_id, secret or stored)):
         raise HTTPException(400, "An enabled connection needs an API address, token ID and token secret.")
     # A stored token must never be sent to a server or token ID it was not entered for
     if stored and not secret and _target_changed(body, connection):

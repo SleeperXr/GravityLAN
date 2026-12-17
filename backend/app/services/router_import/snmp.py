@@ -158,16 +158,24 @@ def build_networks(
     return networks
 
 
+def _interface_name(if_index: int | None, if_names: dict[int, str], if_descrs: dict[int, str]) -> str | None:
+    """ifName, else ifDescr, stripped; None when both are empty."""
+    return (if_names.get(if_index) or if_descrs.get(if_index) or "").strip() or None
+
+
+def _vlan_name(vlan_id: int | None, vlan_names: dict[int, str]) -> str:
+    return vlan_names.get(vlan_id, "").strip() if vlan_id else ""
+
+
 def _router_network(
     cidr: str, addr: ipaddress.IPv4Address, if_index: int | None, if_names: dict[int, str],
     if_aliases: dict[int, str], if_descrs: dict[int, str], vlan_names: dict[int, str],
 ) -> RouterNetwork:
     """One network, named by interface alias, else VLAN name, else interface name."""
-    if_name = (if_names.get(if_index) or if_descrs.get(if_index) or "").strip() or None
+    if_name = _interface_name(if_index, if_names, if_descrs)
     vlan_id = parse_vlan_id(if_name) or parse_vlan_id(if_descrs.get(if_index))
     alias = (if_aliases.get(if_index) or "").strip()
-    vlan_name = vlan_names.get(vlan_id, "").strip() if vlan_id else ""
-    name = alias or vlan_name or if_name or None
+    name = alias or _vlan_name(vlan_id, vlan_names) or if_name
     return RouterNetwork(cidr=cidr, gateway_ip=str(addr), name=name, vlan_id=vlan_id, interface=if_name)
 
 

@@ -226,6 +226,11 @@ async def _vet_target(url: str) -> tuple[str | None, str | None]:
     except (httpx.InvalidURL, UnicodeError):
         return f"{parsed.hostname} is not a valid host name", None
     addresses = await _resolve_addresses(host, parsed.port or _default_port(parsed.scheme))
+    return _pick_address(host, addresses)
+
+
+def _pick_address(host: str, addresses: list) -> tuple[str | None, str | None]:
+    """(refusal, None) when any address is blocked, else (None, the first IPv4 or first address)."""
     blocked = next((addr for addr in addresses if is_blocked_webhook_ip(addr)), None)
     if blocked is not None:
         return f"{host} resolves to {blocked}, a loopback, link-local or metadata address", None

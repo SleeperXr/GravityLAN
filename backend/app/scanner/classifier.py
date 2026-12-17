@@ -351,6 +351,19 @@ def _port_service(port: int, protocol: str, url_scheme: str) -> dict:
     }
 
 
+def _priority_templates(port_set: set[int], firewall_type: str | None, add_specific: list[str] | None) -> list[str]:
+    """Template keys added before the port map: the requested ones, then the firewall's open ones."""
+    keys = [key for key in add_specific or () if key in SERVICE_TEMPLATES]
+    keys += [key for key in _FIREWALL_SERVICES.get(firewall_type, ()) if SERVICE_TEMPLATES[key]["port"] in port_set]
+    return keys
+
+
+def _add_scp(found: "_ServiceList", port_set: set[int]) -> None:
+    """SCP when SSH is open and no SCP service is listed yet."""
+    if 22 in port_set and "scp" not in [s.get("protocol") for s in found.services]:
+        found.services.append({**SERVICE_TEMPLATES["scp"], "is_auto_detected": True})
+
+
 def _build_services(
     port_set: set[int],
     firewall_type: str | None = None,
@@ -360,18 +373,12 @@ def _build_services(
     found = _ServiceList()
 
     # Add specific services first (higher priority)
-    for key in add_specific or ():
-        if key in SERVICE_TEMPLATES:
-            found.add_template(key)
-    for key in _FIREWALL_SERVICES.get(firewall_type, ()):
-        if SERVICE_TEMPLATES[key]["port"] in port_set:
-            found.add_template(key)
+    for key in _priority_templates(port_set, firewall_type, add_specific):
+        found.add_template(key)
     for port in found.unhandled(_STANDARD_PORT_MAP, port_set):
         found.add_template(_STANDARD_PORT_MAP[port])
 
-    # SCP if SSH available
-    if 22 in port_set and "scp" not in [s.get("protocol") for s in found.services]:
-        found.services.append({**SERVICE_TEMPLATES["scp"], "is_auto_detected": True})
+    _add_scp(found, port_set)
 
     for port in found.unhandled(_GENERIC_WEB_PORTS, port_set):
         scheme = "https" if port in {8443, 9443} else "http"

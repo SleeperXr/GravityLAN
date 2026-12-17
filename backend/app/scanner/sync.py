@@ -753,6 +753,15 @@ async def _conflict_stays_open(db, dev, hit: ScanHit, ctx: SyncContext) -> bool:
     return False
 
 
+async def _pass_is_ambiguous(db, dev, hit: ScanHit, match_type: str | None, ctx: SyncContext) -> bool:
+    """True when this pass must not confirm the device: another MAC was seen for its IP, or its conflict stays open."""
+    if dev.ip == hit.ip and _batch_saw_other_mac(dev, ctx):
+        # Both the documented MAC and a conflicting MAC were seen for this IP in the same pass:
+        # treat the pass as ambiguous regardless of entry order (no confirmation, no auto-recovery).
+        return True
+    return match_type == "exact" and await _conflict_stays_open(db, dev, hit, ctx)
+
+
 async def _update_dashboard_device(db, dev, disc, hit: ScanHit, match_type: str | None, ctx: SyncContext):
     """Apply cross-sync updates to a monitored Device. Does NOT commit."""
     if not dev:
@@ -763,11 +772,7 @@ async def _update_dashboard_device(db, dev, disc, hit: ScanHit, match_type: str 
         await record_mac_conflict(db, dev, hit.mac, "scan", ctx.reported_macs)
         ctx.note_open_conflict(dev.id)
         return
-    if dev.ip == hit.ip and _batch_saw_other_mac(dev, ctx):
-        # Both the documented MAC and a conflicting MAC were seen for this IP in the same pass:
-        # treat the pass as ambiguous regardless of entry order (no confirmation, no auto-recovery).
-        return
-    if match_type == "exact" and await _conflict_stays_open(db, dev, hit, ctx):
+    if await _pass_is_ambiguous(db, dev, hit, match_type, ctx):
         return
     _refresh_device(dev, disc, hit)
     if dev.ip != hit.ip:

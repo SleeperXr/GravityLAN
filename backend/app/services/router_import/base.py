@@ -95,6 +95,13 @@ async def _resolve(host: str) -> list:
     return [addr for *_, sockaddr in infos if (addr := _ip_literal(sockaddr[0].split("%", 1)[0])) is not None]
 
 
+def _refuse_numeric_host(host: str) -> None:
+    """Refuse numeric forms such as 2130706433 or 127.1 that resolvers still read as an address."""
+    last_label = host.rsplit(".", 1)[-1]
+    if last_label.isdigit() or last_label.lower().startswith("0x"):
+        raise RouterImportError("Use a dotted IPv4 address or a host name.", 400)
+
+
 async def resolve_lan_target(host: str) -> str:
     """The private address to contact for ``host``, or RouterImportError (400) when it is none.
 
@@ -107,10 +114,7 @@ async def resolve_lan_target(host: str) -> str:
     literal = _ip_literal(host)
     if literal is not None:
         return _checked(literal, host)
-    last_label = host.rsplit(".", 1)[-1]
-    if last_label.isdigit() or last_label.lower().startswith("0x"):
-        # Numeric forms such as 2130706433 or 127.1 that resolvers still read as an address
-        raise RouterImportError("Use a dotted IPv4 address or a host name.", 400)
+    _refuse_numeric_host(host)
     addresses = await _resolve(host)
     if not addresses:
         raise RouterImportError(f"The host name {host} could not be resolved.", 400)
