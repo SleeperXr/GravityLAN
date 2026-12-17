@@ -404,21 +404,112 @@ class _BoundedStreamDrain:
         return bytes(self._head + _TRUNCATED_MARKER + self._tail)
 
 
+_CHUNK_SIZE = 32768
+
+
+def _close_channel(channel) -> None:
+    """Close the local end of a channel when the channel object supports it."""
+    if hasattr(channel, "close"):
+        channel.close()
+
+
+def _raise_timeout(channel, command: str, timeout: int) -> None:
+    """Close the channel and raise RemoteTimeoutError for a command that ran longer than ``timeout``."""
+    _close_channel(channel)
+    logger.warning(
+        "Remote command timed out after %ds (local channel closed; remote process termination cannot be guaranteed)",
+        timeout,
+    )
+    hint = " sudo may be waiting for a password." if "sudo -n" in command else ""
+    raise RemoteTimeoutError(f"A command on the host did not finish within {timeout}s.{hint}")
+
+
+def _check_deadline(channel, command: str, timeout: int, start_time: float) -> None:
+    """Raise RemoteTimeoutError once more than ``timeout`` seconds have passed since ``start_time``."""
+    if time.monotonic() - start_time > timeout:
+        _raise_timeout(channel, command, timeout)
+
+
 def _wait_for_exit(stdout, command: str, timeout: int) -> None:
     """Wait until the command ends; close the channel and raise RemoteTimeoutError after ``timeout`` seconds."""
     channel = getattr(stdout, "channel", stdout)
     start_time = time.monotonic()
     while not channel.exit_status_ready():
-        if time.monotonic() - start_time > timeout:
-            if hasattr(channel, "close"):
-                channel.close()
-            logger.warning(
-                "Remote command timed out after %ds (local channel closed; remote process termination cannot be guaranteed)",
-                timeout,
-            )
-            hint = " sudo may be waiting for a password." if "sudo -n" in command else ""
-            raise RemoteTimeoutError(f"A command on the host did not finish within {timeout}s.{hint}")
+        _check_deadline(channel, command, timeout, start_time)
         time.sleep(0.1)
+
+
+def _stderr_ready(channel) -> bool:
+    """Whether the channel has stderr bytes waiting (False for channels without a stderr queue)."""
+    return hasattr(channel, "recv_stderr_ready") and channel.recv_stderr_ready()
+
+
+def _has_pending(channel) -> bool:
+    """Whether stdout or stderr bytes are still waiting on the channel."""
+    return channel.recv_ready() or _stderr_ready(channel)
+
+
+def _read_pending(channel, stdout_drain: _BoundedStreamDrain, stderr_drain: _BoundedStreamDrain) -> bool:
+    """Read one chunk from each stream that is ready; True when any bytes arrived."""
+    had_data = False
+    if channel.recv_ready():
+        chunk = channel.recv(_CHUNK_SIZE)
+        if chunk:
+            stdout_drain.feed(chunk)
+            had_data = True
+    if _stderr_ready(channel):
+        chunk = channel.recv_stderr(_CHUNK_SIZE)
+        if chunk:
+            stderr_drain.feed(chunk)
+            had_data = True
+    return had_data
+
+
+def _drain_streaming(channel, stdout_drain, stderr_drain, command: str, timeout: int) -> None:
+    """Read both streams fairly while the command runs, then the bytes still pending after it exits."""
+    start_time = time.monotonic()
+    while True:
+        had_data = _read_pending(channel, stdout_drain, stderr_drain)
+        if channel.exit_status_ready():
+            # Process ended; drain all remaining pending bytes
+            while _has_pending(channel) and _read_pending(channel, stdout_drain, stderr_drain):
+                pass
+            return
+        _check_deadline(channel, command, timeout, start_time)
+        if getattr(channel, "closed", False) and not _has_pending(channel):
+            return
+        if not had_data:
+            time.sleep(0.02)
+
+
+def _feed_whole_stream(stream, drain: _BoundedStreamDrain) -> None:
+    """Feed everything a file-like stream returns from read() into ``drain``."""
+    if hasattr(stream, "read"):
+        raw = stream.read()
+        drain.feed(raw if isinstance(raw, bytes) else str(raw).encode())
+
+
+def _drain_after_exit(stdout, stderr, stdout_drain, stderr_drain, command: str, timeout: int) -> None:
+    """Fallback for minimal test stubs lacking recv_ready: wait for the exit, then read each stream once."""
+    channel = getattr(stdout, "channel", stdout)
+    start_time = time.monotonic()
+    while not channel.exit_status_ready():
+        _check_deadline(channel, command, timeout, start_time)
+        time.sleep(0.02)
+    _feed_whole_stream(stdout, stdout_drain)
+    _feed_whole_stream(stderr, stderr_drain)
+
+
+def _valid_exit_status(channel) -> int:
+    """The command's exit status; raises RemoteCommandError when the channel ended without a usable one."""
+    if not channel.exit_status_ready():
+        _close_channel(channel)
+        raise RemoteCommandError("Remote channel closed without a valid exit status.")
+    exit_code = channel.recv_exit_status()
+    if exit_code is None or exit_code < 0:
+        _close_channel(channel)
+        raise RemoteCommandError(f"Remote command ended with invalid exit status {exit_code}.")
+    return exit_code
 
 
 def _drain_channel(
@@ -429,94 +520,15 @@ def _drain_channel(
 ) -> tuple[int, str, str]:
     """Drain stdout and stderr fairly until exit or timeout, bounded to MAX_STREAM_BYTES per stream."""
     channel = getattr(stdout, "channel", stdout)
-    start_time = time.monotonic()
     stdout_drain = _BoundedStreamDrain(MAX_STREAM_BYTES)
     stderr_drain = _BoundedStreamDrain(MAX_STREAM_BYTES)
-    chunk_size = 32768
 
     if hasattr(channel, "recv_ready"):
-        while True:
-            had_data = False
-
-            if channel.recv_ready():
-                chunk = channel.recv(chunk_size)
-                if chunk:
-                    stdout_drain.feed(chunk)
-                    had_data = True
-
-            if hasattr(channel, "recv_stderr_ready") and channel.recv_stderr_ready():
-                chunk = channel.recv_stderr(chunk_size)
-                if chunk:
-                    stderr_drain.feed(chunk)
-                    had_data = True
-
-            if channel.exit_status_ready():
-                # Process ended; drain all remaining pending bytes
-                while channel.recv_ready() or (hasattr(channel, "recv_stderr_ready") and channel.recv_stderr_ready()):
-                    drained_any = False
-                    if channel.recv_ready():
-                        c = channel.recv(chunk_size)
-                        if c:
-                            stdout_drain.feed(c)
-                            drained_any = True
-                    if hasattr(channel, "recv_stderr_ready") and channel.recv_stderr_ready():
-                        c = channel.recv_stderr(chunk_size)
-                        if c:
-                            stderr_drain.feed(c)
-                            drained_any = True
-                    if not drained_any:
-                        break
-                break
-
-            if time.monotonic() - start_time > timeout:
-                if hasattr(channel, "close"):
-                    channel.close()
-                logger.warning(
-                    "Remote command timed out after %ds (local channel closed; remote process termination cannot be guaranteed)",
-                    timeout,
-                )
-                hint = " sudo may be waiting for a password." if "sudo -n" in command else ""
-                raise RemoteTimeoutError(f"A command on the host did not finish within {timeout}s.{hint}")
-
-            if hasattr(channel, "closed") and channel.closed and not channel.recv_ready() and not (
-                hasattr(channel, "recv_stderr_ready") and channel.recv_stderr_ready()
-            ):
-                break
-
-            if not had_data:
-                time.sleep(0.02)
+        _drain_streaming(channel, stdout_drain, stderr_drain, command, timeout)
     else:
-        # Fallback for minimal test stubs lacking recv_ready
-        while not channel.exit_status_ready():
-            if time.monotonic() - start_time > timeout:
-                if hasattr(channel, "close"):
-                    channel.close()
-                logger.warning(
-                    "Remote command timed out after %ds (local channel closed; remote process termination cannot be guaranteed)",
-                    timeout,
-                )
-                hint = " sudo may be waiting for a password." if "sudo -n" in command else ""
-                raise RemoteTimeoutError(f"A command on the host did not finish within {timeout}s.{hint}")
-            time.sleep(0.02)
+        _drain_after_exit(stdout, stderr, stdout_drain, stderr_drain, command, timeout)
 
-        if hasattr(stdout, "read"):
-            out_raw = stdout.read()
-            stdout_drain.feed(out_raw if isinstance(out_raw, bytes) else str(out_raw).encode())
-        if hasattr(stderr, "read"):
-            err_raw = stderr.read()
-            stderr_drain.feed(err_raw if isinstance(err_raw, bytes) else str(err_raw).encode())
-
-    if not channel.exit_status_ready():
-        if hasattr(channel, "close"):
-            channel.close()
-        raise RemoteCommandError("Remote channel closed without a valid exit status.")
-
-    exit_code = channel.recv_exit_status()
-    if exit_code is None or exit_code < 0:
-        if hasattr(channel, "close"):
-            channel.close()
-        raise RemoteCommandError(f"Remote command ended with invalid exit status {exit_code}.")
-
+    exit_code = _valid_exit_status(channel)
     out = stdout_drain.get_value().decode(errors="ignore").strip()
     err = stderr_drain.get_value().decode(errors="ignore").strip()
     return exit_code, out, err
