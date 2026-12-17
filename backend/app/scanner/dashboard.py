@@ -139,6 +139,22 @@ def _is_set(cancel_event: asyncio.Event | None) -> bool:
     return bool(cancel_event and cancel_event.is_set())
 
 
+async def _frozen_device_ids(db, batch, alive_map: dict, macs_by_ip: dict[str, set[str]] | None) -> set[int]:
+    """Devices whose presence stays frozen: an open MAC conflict, or a foreign MAC seen in this scan."""
+    open_conflicts = await open_conflict_device_ids(db, [dev.id for dev in batch])
+    return {
+        dev.id for dev in batch
+        if dev.id in open_conflicts or _has_mac_conflict_in_scan(dev, alive_map, macs_by_ip)
+    }
+
+
+def _scan_device_ports(dev: Device, alive_map: dict, cancel_event: asyncio.Event | None):
+    """Port scan of a device's service ports (fallback ports without services); patient for silent hosts."""
+    target_ports = [s.port for s in dev.services] or FALLBACK_PROBE_PORTS
+    timeout = 0.5 if dev.ip in alive_map else 1.0
+    return scan_ports(dev.ip, ports=target_ports, timeout=timeout, cancel_event=cancel_event)
+
+
 async def _check_health_batch(
     batch, alive_map: dict, db, offline_threshold: int = DEFAULT_OFFLINE_THRESHOLD,
     cancel_event: asyncio.Event | None = None,
@@ -152,26 +168,14 @@ async def _check_health_batch(
     # Presence stays frozen while a MAC conflict is open, also when this scan saw no foreign MAC
     # (the other box went quiet, or a routed subnet shows no MAC at all). Only a clean sighting of
     # the documented MAC, applied by the sync before this phase, closes the conflict.
-    open_conflicts = await open_conflict_device_ids(db, [dev.id for dev in batch])
-    frozen_ids = {
-        dev.id for dev in batch
-        if dev.id in open_conflicts or _has_mac_conflict_in_scan(dev, alive_map, macs_by_ip)
-    }
+    frozen_ids = await _frozen_device_ids(db, batch, alive_map, macs_by_ip)
     checkable = [dev for dev in batch if dev.id not in frozen_ids or dev.services]
     if not checkable:
         return not _is_set(cancel_event)
 
-    health_tasks = []
-    for dev in checkable:
-        is_ping_alive = dev.ip in alive_map
-        target_ports = [s.port for s in dev.services]
-        if not target_ports:
-            target_ports = FALLBACK_PROBE_PORTS
-
-        timeout = 0.5 if is_ping_alive else 1.0
-        health_tasks.append(scan_ports(dev.ip, ports=target_ports, timeout=timeout, cancel_event=cancel_event))
-
-    batch_results = await asyncio.gather(*health_tasks)
+    batch_results = await asyncio.gather(
+        *(_scan_device_ports(dev, alive_map, cancel_event) for dev in checkable)
+    )
     if _is_set(cancel_event):
         return False
     for dev, open_ports in zip(checkable, batch_results):
@@ -323,9 +327,7 @@ async def run_dashboard_scan(subnets: list[str], progress_callback=None, cancel_
     # Map for quick lookup (and all observed usable MACs per IP for conflict detection)
     # The first entry of an address is the one ARP/nmap reported; further ones are other boxes
     # that answer there too (l2_duplicates) and only count for the conflict check
-    alive_map: dict[str, dict] = {}
-    for h in all_resolved_hosts:
-        alive_map.setdefault(h["ip"], h)
+    alive_map = _first_answer_by_ip(all_resolved_hosts)
     macs_by_ip = collect_usable_macs_by_ip(all_resolved_hosts)
 
     # 2. Deep Health & Service Phase (judged against a complete discovery)
@@ -347,6 +349,31 @@ async def run_dashboard_scan(subnets: list[str], progress_callback=None, cancel_
         await sync_hosts_batch(new_found_hosts, is_planner_scan=False)
     # From here on the scan completes, also if Stop arrived while the new finds were saved
 
+    await _mark_initial_scan_done()
+    logger.info(f"Dashboard scan finished. Discovered {len(new_found_hosts)} new interesting devices.")
+    await _announce_dashboard_scan(len(new_found_hosts))
+
+    # Final invalidation
+    discovery_cache.invalidate()
+    dashboard_cache.invalidate_all()
+    topology_cache.invalidate()
+    return len(new_found_hosts)
+
+
+def _first_answer_by_ip(hosts: list[dict]) -> dict[str, dict]:
+    """Map for quick lookup: the first entry of each address.
+
+    The first entry of an address is the one ARP/nmap reported; further ones are other boxes
+    that answer there too (l2_duplicates) and only count for the conflict check.
+    """
+    alive_map: dict[str, dict] = {}
+    for h in hosts:
+        alive_map.setdefault(h["ip"], h)
+    return alive_map
+
+
+async def _mark_initial_scan_done() -> None:
+    """Record that the first full scan has run (the setup wizard waits for it)."""
     async with async_session() as db:
         from app.models.setting import Setting
         res_done = await db.execute(select(Setting).where(Setting.key == "scanner.initial_scan_done"))
@@ -354,21 +381,15 @@ async def run_dashboard_scan(subnets: list[str], progress_callback=None, cancel_
             db.add(Setting(key="scanner.initial_scan_done", value="true", category="scan"))
             await db.commit()
 
-    logger.info(f"Dashboard scan finished. Discovered {len(new_found_hosts)} new interesting devices.")
 
-    # Trigger scan.complete webhook
+async def _announce_dashboard_scan(new_devices_found: int) -> None:
+    """Trigger the scan.complete webhook."""
     from app.services.webhook_service import trigger_webhooks
     await trigger_webhooks(
         event_type="scan.complete",
         data={
             "scan_type": "dashboard",
-            "new_devices_found": len(new_found_hosts),
+            "new_devices_found": new_devices_found,
             "timestamp": datetime.now(timezone.utc).isoformat()
         }
     )
-
-    # Final invalidation
-    discovery_cache.invalidate()
-    dashboard_cache.invalidate_all()
-    topology_cache.invalidate()
-    return len(new_found_hosts)

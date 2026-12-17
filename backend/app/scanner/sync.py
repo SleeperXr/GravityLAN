@@ -732,6 +732,27 @@ async def _move_device_to_scanned_ip(db, dev, hit: ScanHit, match_type: str | No
         logger.info(f"Sync: Updated IP of device {dev.id} to {hit.ip} without DeviceHistory notification (unverified match).")
 
 
+def _batch_saw_other_mac(dev, ctx: SyncContext) -> bool:
+    """Whether this batch saw a MAC other than the documented one at the device's address."""
+    batch_macs = ctx.batch_macs_by_ip.get(dev.ip, ()) if dev.ip else ()
+    return any(macs_differ(dev.mac, m) for m in batch_macs)
+
+
+async def _conflict_stays_open(db, dev, hit: ScanHit, ctx: SyncContext) -> bool:
+    """Close the conflicts a clean sighting of the documented MAC proves gone; True while one stays open.
+
+    While one stays open (the other box may still answer, the ARP table shows only one MAC)
+    presence stays frozen.
+    """
+    if not ctx.may_have_open_conflict(dev.id):
+        return False
+    _, still_open = await close_conflicts_on_clean_sighting(db, dev.id, verified=hit.l2_verified)
+    if still_open:
+        return True
+    ctx.note_conflicts_closed(dev.id)
+    return False
+
+
 async def _update_dashboard_device(db, dev, disc, hit: ScanHit, match_type: str | None, ctx: SyncContext):
     """Apply cross-sync updates to a monitored Device. Does NOT commit."""
     if not dev:
@@ -742,19 +763,12 @@ async def _update_dashboard_device(db, dev, disc, hit: ScanHit, match_type: str 
         await record_mac_conflict(db, dev, hit.mac, "scan", ctx.reported_macs)
         ctx.note_open_conflict(dev.id)
         return
-    batch_macs = ctx.batch_macs_by_ip.get(dev.ip, ()) if dev.ip else ()
-    batch_has_conflict = any(macs_differ(dev.mac, m) for m in batch_macs)
-    if dev.ip == hit.ip and batch_has_conflict:
+    if dev.ip == hit.ip and _batch_saw_other_mac(dev, ctx):
         # Both the documented MAC and a conflicting MAC were seen for this IP in the same pass:
         # treat the pass as ambiguous regardless of entry order (no confirmation, no auto-recovery).
         return
-    if match_type == "exact" and ctx.may_have_open_conflict(dev.id):
-        # A clean sighting of the documented MAC closes the conflicts it proves gone; while one stays
-        # open (the other box may still answer, the ARP table shows only one MAC) presence stays frozen
-        _, still_open = await close_conflicts_on_clean_sighting(db, dev.id, verified=hit.l2_verified)
-        if still_open:
-            return
-        ctx.note_conflicts_closed(dev.id)
+    if match_type == "exact" and await _conflict_stays_open(db, dev, hit, ctx):
+        return
     _refresh_device(dev, disc, hit)
     if dev.ip != hit.ip:
         await _move_device_to_scanned_ip(db, dev, hit, match_type, ctx)
@@ -814,31 +828,40 @@ async def _sync_interface_hit(db, iface, hit: ScanHit, ctx: SyncContext):
     return await _upsert_discovered_host(db, disc, dev, hit)
 
 
+def _conflict_at_device_ip(dev, match_type: str | None, hit: ScanHit, ctx: SyncContext) -> bool:
+    """Whether the hit at a monitored device's own IP carries, or comes with, a foreign MAC."""
+    if dev is None or dev.ip != hit.ip:
+        return False
+    if match_type == "ip" and _macs_conflict(dev.mac, hit.mac, hit.is_valid_mac):
+        return True
+    return _batch_saw_other_mac(dev, ctx)
+
+
+def _queue_new_device_webhook(hit: ScanHit, ctx: SyncContext) -> None:
+    """Queue the new_device webhook for a host no record knew."""
+    ctx.pending_webhooks.append(("new_device", {
+        "ip": hit.ip,
+        "mac": hit.mac,
+        "hostname": hit.hostname,
+        "vendor": hit.vendor,
+        "first_seen": datetime.now(timezone.utc).isoformat(),
+    }))
+
+
 async def _sync_discovered(db, dev, match_type: str | None, hit: ScanHit, ctx: SyncContext):
     """Record the hit as a DiscoveredHost and carry it over to the matched Device, if any."""
-    if dev is not None and dev.ip == hit.ip:
-        batch_macs = ctx.batch_macs_by_ip.get(dev.ip, ())
-        has_conflict = (match_type == "ip" and _macs_conflict(dev.mac, hit.mac, hit.is_valid_mac)) or any(
-            macs_differ(dev.mac, m) for m in batch_macs
-        )
-        if has_conflict:
-            # Conflicting or ambiguous L2 MAC at a monitored device's IP: record the conflict
-            # on the device and leave DiscoveredHost untouched (matching the agent relay).
-            await _update_dashboard_device(db, dev, None, hit, match_type, ctx)
-            return None
+    if _conflict_at_device_ip(dev, match_type, hit, ctx):
+        # Conflicting or ambiguous L2 MAC at a monitored device's IP: record the conflict
+        # on the device and leave DiscoveredHost untouched (matching the agent relay).
+        await _update_dashboard_device(db, dev, None, hit, match_type, ctx)
+        return None
 
     disc = await _match_discovered_host(db, hit, ctx)
     is_new_discovery = disc is None and dev is None
 
     disc = await _upsert_discovered_host(db, disc, dev, hit)
     if is_new_discovery and not ctx.is_initial:
-        ctx.pending_webhooks.append(("new_device", {
-            "ip": hit.ip,
-            "mac": hit.mac,
-            "hostname": hit.hostname,
-            "vendor": hit.vendor,
-            "first_seen": datetime.now(timezone.utc).isoformat(),
-        }))
+        _queue_new_device_webhook(hit, ctx)
 
     await _update_dashboard_device(db, dev, disc, hit, match_type, ctx)
     return disc
