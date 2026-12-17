@@ -7,7 +7,7 @@ import socket
 import subprocess
 import sys
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any
 from app.scanner.vendor import get_vendor
 
 logger = logging.getLogger(__name__)
