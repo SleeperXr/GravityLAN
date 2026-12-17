@@ -25,8 +25,9 @@ async def trigger_arp_probe(ip: str):
             )
             transport.sendto(b'\x00', (ip, port))
             transport.close()
-        except OSError:
-            pass
+        except OSError as exc:
+            # Best effort: an unreachable port still leaves the ARP request behind
+            logger.debug("ARP trigger to %s:%d failed: %s", ip, port, exc)
 
 def _decode_output(stdout: bytes) -> str:
     """Decode command output trying common encodings; falls back to empty string."""
@@ -40,7 +41,7 @@ def _decode_output(stdout: bytes) -> str:
     return output
 
 
-def _parse_arp_lines(output: str) -> Dict[str, str]:
+def _parse_arp_lines(output: str) -> dict[str, str]:
     """Extract {ip: mac} entries from raw 'arp -a' output, skipping broadcast/multicast."""
     arp_map = {}
     for line in output.splitlines():
@@ -71,7 +72,7 @@ def _run_arp_command() -> bytes | None:
             return None
 
 
-def get_local_arp_table() -> Dict[str, str]:
+def get_local_arp_table() -> dict[str, str]:
     """Read and parse the system ARP table. Returns {ip: mac}."""
     try:
         stdout = _run_arp_command()
@@ -124,7 +125,7 @@ def get_linux_stale_ips() -> set[str]:
         return set()
 
 
-def get_linux_neighbors() -> Dict[str, str]:
+def get_linux_neighbors() -> dict[str, str]:
     """Get MAC addresses via 'ip neighbor' (Linux native)."""
     if sys.platform == 'win32': return {}
     try:
@@ -138,7 +139,7 @@ def get_linux_neighbors() -> Dict[str, str]:
     except Exception:
         return {}
 
-def get_powershell_neighbors() -> Dict[str, str]:
+def get_powershell_neighbors() -> dict[str, str]:
     """Get MAC addresses via PowerShell Get-NetNeighbor (Windows native)."""
     if sys.platform != 'win32': return {}
     try:
@@ -157,7 +158,7 @@ def get_powershell_neighbors() -> Dict[str, str]:
     except Exception:
         return {}
 
-async def _collect_arp_maps() -> Dict[str, str]:
+async def _collect_arp_maps() -> dict[str, str]:
     """Gather the ARP/neighbor tables from all platform-specific sources."""
     loop = asyncio.get_running_loop()
     arp_map = await loop.run_in_executor(None, get_local_arp_table)
@@ -174,7 +175,7 @@ async def _collect_arp_maps() -> Dict[str, str]:
     return arp_map
 
 
-async def _probe_and_retry_missing(discovered_hosts: List[Dict[str, Any]], arp_map: Dict[str, str]) -> None:
+async def _probe_and_retry_missing(discovered_hosts: list[dict[str, Any]], arp_map: dict[str, str]) -> None:
     """Actively probe hosts without a MAC, then merge any fresh entries back."""
     missing_mac_ips = [host["ip"] for host in discovered_hosts if not host.get("mac")]
 
@@ -212,10 +213,77 @@ def _is_valid_ipv4(ip: str) -> bool:
         return False
 
 
+def _group_ips_by_mac(arp_map: dict[str, str]) -> dict[str, list[str]]:
+    """Lower-case MAC -> every IP the table lists for it."""
+    mac_to_ips: dict[str, list[str]] = {}
+    for ip, mac in arp_map.items():
+        if mac:
+            mac_to_ips.setdefault(mac.lower(), []).append(ip)
+    return mac_to_ips
+
+
+def _default_local_subnets() -> list[Any]:
+    """The subnets of the local interfaces, or [] when they cannot be read."""
+    try:
+        from app.scanner.utils import get_local_subnets
+        return get_local_subnets()
+    except Exception as exc:
+        logger.debug("Local subnets unavailable for the gateway MAC filter: %s", exc)
+        return []
+
+
+def _local_networks(local_subnets: list[Any] | None) -> list:
+    """The parsed local networks (subnet objects or CIDR strings); unparsable entries are left out."""
+    if local_subnets is None:
+        local_subnets = _default_local_subnets()
+    nets = []
+    for s in local_subnets:
+        try:
+            nets.append(ipaddress.ip_network(getattr(s, "subnet", s), strict=False))
+        except (ValueError, TypeError):
+            logger.debug("Ignoring unparsable local subnet %r", s)
+    return nets
+
+
+def _in_local_nets(ip_obj, local_nets: list) -> bool:
+    return any(ip_obj in net for net in local_nets)
+
+
+def _any_local(ips: list[str], local_nets: list) -> bool:
+    """Whether any of the (valid IPv4) addresses lies in a local network."""
+    return any(_in_local_nets(ipaddress.ip_address(ip), local_nets) for ip in ips if _is_valid_ipv4(ip))
+
+
+def _slash24(ip: str) -> str | None:
+    """The /24 network around an address, or None for a value that is no address."""
+    try:
+        return str(ipaddress.ip_network(f"{ip}/24", strict=False))
+    except ValueError:
+        return None
+
+
+def _strip_reason(ip: str, mac: str, shared_ips: list[str], local_nets: list) -> str | None:
+    """Why a MAC shared by several IPs must not be kept for ``ip``, or None to keep it."""
+    try:
+        ip_obj = ipaddress.ip_address(ip)
+    except ValueError:
+        return None
+    if local_nets and _in_local_nets(ip_obj, local_nets):
+        return None
+    # If this MAC belongs to a local IP (e.g. gateway 192.168.1.1),
+    # remote IPs (outside local_nets) must NOT inherit it!
+    if local_nets and _any_local(shared_ips, local_nets):
+        return "Filter gateway MAC: stripping shared gateway MAC %s from remote routed IP %s"
+    # If a MAC is shared across multiple distinct /24 subnets, it is a router/proxy-ARP
+    if len({net for other in shared_ips if (net := _slash24(other))}) > 1:
+        return "Filter proxy-ARP MAC: stripping cross-subnet MAC %s from IP %s"
+    return None
+
+
 def _filter_gateway_and_proxy_macs(
-    arp_map: Dict[str, str],
-    local_subnets: Optional[List[Any]] = None
-) -> Dict[str, str]:
+    arp_map: dict[str, str],
+    local_subnets: list[Any] | None = None
+) -> dict[str, str]:
     """Filter out router/gateway and proxy-ARP MACs mistakenly assigned to routed remote IPs.
 
     When scanning across VLAN boundaries through a router/firewall, the local ARP cache
@@ -226,100 +294,71 @@ def _filter_gateway_and_proxy_macs(
     if not arp_map:
         return {}
 
-    mac_to_ips: Dict[str, List[str]] = {}
+    mac_to_ips = _group_ips_by_mac(arp_map)
+    local_nets = _local_networks(local_subnets)
+
+    sanitized: dict[str, str] = {}
     for ip, mac in arp_map.items():
-        if mac:
-            mac_to_ips.setdefault(mac.lower(), []).append(ip)
-
-    local_nets = []
-    if local_subnets is None:
-        try:
-            from app.scanner.utils import get_local_subnets
-            local_subnets = get_local_subnets()
-        except Exception:
-            local_subnets = []
-
-    for s in local_subnets:
-        cidr = getattr(s, "subnet", s)
-        try:
-            local_nets.append(ipaddress.ip_network(cidr, strict=False))
-        except (ValueError, TypeError):
-            pass
-
-    sanitized: Dict[str, str] = {}
-    for ip, mac in arp_map.items():
-        mac_lower = mac.lower()
-        shared_ips = mac_to_ips.get(mac_lower, [])
-
+        shared_ips = mac_to_ips.get(mac.lower(), [])
         # Unique MAC on a single IP is always trusted
-        if len(shared_ips) <= 1:
-            sanitized[ip] = mac
+        reason = _strip_reason(ip, mac, shared_ips, local_nets) if len(shared_ips) > 1 else None
+        if reason:
+            logger.debug(reason, mac, ip)
             continue
-
-        try:
-            ip_obj = ipaddress.ip_address(ip)
-        except ValueError:
-            sanitized[ip] = mac
-            continue
-
-        is_ip_local = any(ip_obj in net for net in local_nets) if local_nets else False
-        has_any_local_shared = any(
-            any(ipaddress.ip_address(other) in net for net in local_nets)
-            for other in shared_ips
-            if _is_valid_ipv4(other)
-        ) if local_nets else False
-
-        # If this MAC belongs to a local IP (e.g. gateway 192.168.1.1),
-        # remote IPs (outside local_nets) must NOT inherit it!
-        if has_any_local_shared and not is_ip_local:
-            logger.debug(
-                "Filter gateway MAC: stripping shared gateway MAC %s from remote routed IP %s",
-                mac, ip
-            )
-            continue
-
-        # If a MAC is shared across multiple distinct /24 subnets, it is a router/proxy-ARP
-        distinct_subnets = set()
-        for other in shared_ips:
-            try:
-                distinct_subnets.add(str(ipaddress.ip_network(f"{other}/24", strict=False)))
-            except ValueError:
-                pass
-
-        if len(distinct_subnets) > 1 and not is_ip_local:
-            logger.debug(
-                "Filter proxy-ARP MAC: stripping cross-subnet MAC %s from IP %s",
-                mac, ip
-            )
-            continue
-
         sanitized[ip] = mac
 
     return sanitized
 
 
-def _merge_into_hosts(discovered_hosts: List[Dict[str, Any]], arp_map: Dict[str, str], all_target_ips: Optional[List[str]]) -> None:
+def _backfill_host(host: dict[str, Any], mac: str) -> None:
+    """Fill a known host's missing MAC and vendor."""
+    if not host.get("mac"):
+        host["mac"] = mac
+    if not host.get("vendor"):
+        host["vendor"] = get_vendor(mac)
+
+
+def _merge_into_hosts(discovered_hosts: list[dict[str, Any]], arp_map: dict[str, str], all_target_ips: list[str] | None) -> None:
     """Consolidate the ARP table into the discovered hosts list (append new, backfill existing)."""
     for ip, mac in arp_map.items():
-        if all_target_ips is not None and len(all_target_ips) > 0 and ip not in all_target_ips:
+        if all_target_ips and ip not in all_target_ips:
             continue
-
         existing = next((h for h in discovered_hosts if h["ip"] == ip), None)
-        if not existing:
+        if existing:
+            _backfill_host(existing, mac)
+        else:
             discovered_hosts.append({
                 "ip": ip,
                 "mac": mac,
                 "hostname": None,
                 "vendor": get_vendor(mac)
             })
-        else:
-            if not existing.get("mac"):
-                existing["mac"] = mac
-            if not existing.get("vendor"):
-                existing["vendor"] = get_vendor(mac)
 
 
-async def resolve_mac_addresses(discovered_hosts: List[Dict[str, Any]], all_target_ips: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+def _filtered_mac(host: dict[str, Any], arp_map: dict[str, str], raw_arp_map: dict[str, str], kept_macs: set) -> str | None:
+    """The MAC a host keeps after the gateway/proxy-ARP filter."""
+    host_ip = host["ip"]
+    if host_ip in arp_map:
+        return arp_map[host_ip]
+    if host_ip in raw_arp_map:
+        # The filter stripped this IP's entry: its MAC is the gateway's or a
+        # proxy-ARP MAC. Checking arp_map.values() is not enough here, since the
+        # gateway itself keeps that MAC there.
+        return None
+    mac = host.get("mac")
+    return mac if mac and mac.lower() in kept_macs else None
+
+
+def _sync_filtered_macs(discovered_hosts: list[dict[str, Any]], arp_map: dict[str, str], raw_arp_map: dict[str, str]) -> None:
+    """Sync the filtered table back to the hosts, clearing any stripped gateway MACs."""
+    kept_macs = {m.lower() for m in arp_map.values()}
+    for host in discovered_hosts:
+        mac = _filtered_mac(host, arp_map, raw_arp_map, kept_macs)
+        if mac != host.get("mac"):
+            host["mac"] = mac
+
+
+async def resolve_mac_addresses(discovered_hosts: list[dict[str, Any]], all_target_ips: list[str] | None = None) -> list[dict[str, Any]]:
     """
     Robust MAC address resolution using multiple methods, active probing,
     and gateway/proxy-ARP filtering.
@@ -346,18 +385,7 @@ async def resolve_mac_addresses(discovered_hosts: List[Dict[str, Any]], all_targ
         # 4. Filter gateway and proxy-ARP MACs from routed/remote IPs
         arp_map = _filter_gateway_and_proxy_macs(raw_arp_map)
 
-        # Sync back to discovered_hosts (clearing any stripped gateway MACs)
-        for host in discovered_hosts:
-            host_ip = host["ip"]
-            if host_ip in arp_map:
-                host["mac"] = arp_map[host_ip]
-            elif host_ip in raw_arp_map:
-                # The filter stripped this IP's entry: its MAC is the gateway's or a
-                # proxy-ARP MAC. Checking arp_map.values() is not enough here, since the
-                # gateway itself keeps that MAC there.
-                host["mac"] = None
-            elif host.get("mac") and host["mac"].lower() not in [m.lower() for m in arp_map.values()]:
-                host["mac"] = None
+        _sync_filtered_macs(discovered_hosts, arp_map, raw_arp_map)
 
         # 5. Consolidate results
         # In a thread: get_vendor can wait on the rate-limited vendor API
