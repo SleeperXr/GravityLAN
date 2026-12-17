@@ -93,16 +93,24 @@ def _run_sync_nmap(cmd_args: List[str], timeout: Optional[float] = None, cancel_
             stdout, _ = proc.communicate(timeout=0.5)
             return stdout, proc.returncode
         except subprocess.TimeoutExpired:
-            if time.monotonic() < deadline and not (cancel_event and cancel_event.is_set()):
+            cancelled = bool(cancel_event and cancel_event.is_set())
+            if time.monotonic() < deadline and not cancelled:
                 continue
-        logger.warning("Nmap (sync) discovery stopped: %s", "cancelled" if cancel_event and cancel_event.is_set() else "timed out")
-        proc.terminate()
-        try:
-            stdout, _ = proc.communicate(timeout=2)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            stdout, _ = proc.communicate()
-        return stdout, proc.returncode
+        logger.warning("Nmap (sync) discovery stopped: %s", "cancelled" if cancelled else "timed out")
+        return _stop_sync_nmap(proc), proc.returncode
+
+
+def _stop_sync_nmap(proc) -> str:
+    """Terminate nmap, kill it when it does not exit within two seconds, and return what it printed."""
+    import subprocess
+
+    proc.terminate()
+    try:
+        stdout, _ = proc.communicate(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        stdout, _ = proc.communicate()
+    return stdout
 
 
 async def _record_found_host(discovered: List[Dict[str, Any]], ip_addr: str, hostname: Optional[str], host_found_callback):
@@ -172,27 +180,32 @@ async def _scan_network_once(network: str, target_ips: List[str], dns_server: Op
             logger.warning(f"Nmap (async) failed with code {proc.returncode}: {err_msg}")
 
     run = asyncio.ensure_future(_run())
-    waiters = {run}
     cancel_wait = asyncio.ensure_future(cancel_event.wait()) if cancel_event else None
-    if cancel_wait:
-        waiters.add(cancel_wait)
     try:
-        done, _ = await asyncio.wait(waiters, timeout=NMAP_DISCOVERY_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
-        if run in done:
-            run.result()
-            return
-        if cancel_wait is not None and cancel_wait in done:
-            logger.info("Nmap discovery of %s cancelled; stopping it", network)
-        else:
-            logger.warning("Nmap discovery of %s timed out after %ss; stopping it", network, NMAP_DISCOVERY_TIMEOUT)
+        await _await_run_or_stop(run, cancel_wait, network)
     finally:
-        if not run.done():
-            run.cancel()
-            await asyncio.gather(run, return_exceptions=True)
-        if cancel_wait is not None and not cancel_wait.done():
-            cancel_wait.cancel()
-            await asyncio.gather(cancel_wait, return_exceptions=True)
+        await _cancel_task(run)
+        await _cancel_task(cancel_wait)
         await terminate_process(proc)
+
+
+async def _await_run_or_stop(run: asyncio.Future, cancel_wait: asyncio.Future | None, network: str) -> None:
+    """Wait for the nmap pass to end, to be cancelled, or to time out; log why it is being stopped."""
+    waiters = {run} if cancel_wait is None else {run, cancel_wait}
+    done, _ = await asyncio.wait(waiters, timeout=NMAP_DISCOVERY_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
+    if run in done:
+        run.result()
+    elif cancel_wait is not None and cancel_wait in done:
+        logger.info("Nmap discovery of %s cancelled; stopping it", network)
+    else:
+        logger.warning("Nmap discovery of %s timed out after %ss; stopping it", network, NMAP_DISCOVERY_TIMEOUT)
+
+
+async def _cancel_task(task: asyncio.Future | None) -> None:
+    """Cancel a task that is still running and wait until it has stopped."""
+    if task is not None and not task.done():
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def _nmap_discovery(discovered: List[Dict[str, Any]], target_ips: List[str], dns_server: Optional[str], cancel_event: Optional[asyncio.Event], host_found_callback):
