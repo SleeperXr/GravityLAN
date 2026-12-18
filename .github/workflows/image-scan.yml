@@ -1,0 +1,54 @@
+name: Image CVE scan
+
+# Scans the published images every week for vulnerabilities that already have a fix.
+# A fix in Debian or in a Python package reaches the image with the next build
+# (the Dockerfile runs apt-get upgrade), so a red run means: build a new image.
+# Findings without a fix are left out; nothing in this repo can close them.
+# The run fails on fixable HIGH or CRITICAL findings, so GitHub sends a mail.
+
+on:
+  schedule:
+    - cron: '0 5 * * 1'   # Mondays, 05:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  TRIVY: aquasec/trivy:0.77.0
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: [ latest, dev ]
+    steps:
+    - name: Scan sleeperxr/gravitylan:${{ matrix.tag }}
+      env:
+        IMAGE: sleeperxr/gravitylan:${{ matrix.tag }}
+      run: |
+        cache="$RUNNER_TEMP/trivy-cache"
+        mkdir -p "$cache"
+        trivy() { docker run --rm -v "$cache:/root/.cache" "$TRIVY" "$@"; }
+
+        # Every fixable finding goes into the job summary, whatever its severity
+        trivy image --quiet --ignore-unfixed --format table --table-mode detailed "$IMAGE" > report.txt
+        {
+          echo "### Fixable vulnerabilities in \`$IMAGE\`"
+          echo
+          if grep -q '│' report.txt; then
+            echo '```'
+            cat report.txt
+            echo '```'
+          else
+            echo "None."
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"
+        cat report.txt
+
+        # Only fixable HIGH and CRITICAL findings fail the run
+        trivy image --quiet --skip-db-update --ignore-unfixed --severity HIGH,CRITICAL \
+          --exit-code 1 --format table "$IMAGE" > /dev/null \
+          || { echo "::error::$IMAGE has fixable HIGH/CRITICAL vulnerabilities. Build a new image to pick up the fixes."; exit 1; }
