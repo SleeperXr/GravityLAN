@@ -102,22 +102,29 @@ const ID = /^[a-z][a-z0-9_]{0,31}$/;
 
 /** Read the stored state, dropping anything the backend would not have written. */
 export function parseTourState(raw: string | undefined): TourState {
-  const state: TourState = { off: false, seen: {} };
-  if (!raw) return state;
+  const parsed = parseJson(raw) as { off?: unknown; seen?: unknown } | null;
+  if (!parsed || typeof parsed !== 'object') return { off: false, seen: {} };
+  return { off: parsed.off === true, seen: parseSeen(parsed.seen) };
+}
+
+/** The JSON value of ``raw``; null when it is empty or broken (a broken value counts as nothing seen). */
+function parseJson(raw: string | undefined): unknown {
+  if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as { off?: unknown; seen?: unknown };
-    if (parsed && typeof parsed === 'object') {
-      state.off = parsed.off === true;
-      if (parsed.seen && typeof parsed.seen === 'object') {
-        for (const [id, version] of Object.entries(parsed.seen as Record<string, unknown>)) {
-          if (ID.test(id) && Number.isInteger(version) && (version as number) >= 0) state.seen[id as TourId] = version as number;
-        }
-      }
-    }
+    return JSON.parse(raw);
   } catch {
-    // a broken value counts as nothing seen
+    return null;
   }
-  return state;
+}
+
+/** Valid tour ids with a non-negative integer version. */
+function parseSeen(value: unknown): TourState['seen'] {
+  const seen: TourState['seen'] = {};
+  if (!value || typeof value !== 'object') return seen;
+  for (const [id, version] of Object.entries(value as Record<string, unknown>)) {
+    if (ID.test(id) && Number.isInteger(version) && (version as number) >= 0) seen[id as TourId] = version as number;
+  }
+  return seen;
 }
 
 /** Whether a tour should start on its own: tours on, and this version not seen yet. */

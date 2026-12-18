@@ -62,30 +62,41 @@ def _cell(ok: bool) -> str:
     return "yes" if ok else "-"
 
 
+def _sentence(note: str) -> str:
+    """The note with a capital first letter and a final full stop."""
+    return note[:1].upper() + note[1:] + ("" if note.endswith(".") else ".")
+
+
+def _notes(p) -> list[str]:
+    """What else the route accepts: its own credential check, header-only bearer, the agent token."""
+    if p.public:
+        return [f"Own check: {p.credential}."] if p.credential else []
+    notes = []
+    if p.bearer_only:
+        notes.append("Authorization header only (a GET with side effects; browsers use the POST variant).")
+    if p.agent_token:
+        notes.append("Also the device's agent token as `?token=`.")
+    if p.credential:
+        notes.append(f"Also: {p.credential}.")
+    return notes
+
+
 def _row(entry) -> str:
     from app.api.policy import API_TOKEN, MASTER, SESSION
 
     p = entry.policy
     method = "WebSocket" if entry.method == "WS" else entry.method
-    notes = []
     if p.public:
         session = master = token = "public"
         step = "-"
-        if p.credential:
-            notes.append(f"Own check: {p.credential}.")
     else:
         session = _cell(SESSION in p.callers and not p.bearer_only)
         master = _cell(MASTER in p.callers)
         token = (f"`{p.scope}`" if p.scope else "any") if API_TOKEN in p.callers else "-"
         step = p.step_up or "-"
-        if p.bearer_only:
-            notes.append("Authorization header only (a GET with side effects; browsers use the POST variant).")
-        if p.agent_token:
-            notes.append("Also the device's agent token as `?token=`.")
-        if p.credential:
-            notes.append(f"Also: {p.credential}.")
+    notes = _notes(p)
     if p.note:
-        notes.append(p.note[:1].upper() + p.note[1:] + ("" if p.note.endswith(".") else "."))
+        notes.append(_sentence(p.note))
     return f"| {method} | `{entry.path}` | {session} | {master} | {token} | {step} | {SETUP[p.setup]} | {' '.join(notes)} |"
 
 

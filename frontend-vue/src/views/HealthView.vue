@@ -80,24 +80,31 @@ const kpis = computed(() => data.value?.kpis);
 
 const rows = computed(() => {
   if (!data.value) return [];
-  let list = [...data.value.devices];
-  if (filter.value === 'critical') list = list.filter((d) => d.health_status === 'critical' || d.health_status === 'offline');
-  else if (filter.value === 'standby') list = list.filter((d) => !d.alert_offline || d.health_status === 'standby');
-  else if (filter.value !== 'all') list = list.filter((d) => d.health_status === filter.value);
   const q = search.value.trim().toLowerCase();
-  if (q) list = list.filter((d) => [d.display_name, d.ip, d.hostname, d.group_name].filter(Boolean).join(' ').toLowerCase().includes(q));
+  const list = data.value.devices.filter((d) => matchesFilter(d) && (!q || searchText(d).includes(q)));
   const dir = sortOrder.value === 'asc' ? 1 : -1;
-  list.sort((a, b) => {
-    if (sortBy.value === 'score') return (a.health_score - b.health_score) * dir;
-    if (sortBy.value === 'latency') return ((a.latency.avg_ms ?? 999999) - (b.latency.avg_ms ?? 999999)) * dir;
-    if (sortBy.value === 'uptime') {
-      const cmp = compareUptime(a.uptime.uptime_pct, b.uptime.uptime_pct, dir);
-      return cmp !== 0 ? cmp : a.display_name.localeCompare(b.display_name);
-    }
-    return a.display_name.localeCompare(b.display_name) * dir;
-  });
-  return list;
+  return list.sort((a, b) => compareRows(a, b, dir));
 });
+
+/** Critical includes offline devices, standby includes devices without offline alerts. */
+function matchesFilter(d: DeviceHealthItem): boolean {
+  if (filter.value === 'all') return true;
+  if (filter.value === 'critical') return d.health_status === 'critical' || d.health_status === 'offline';
+  if (filter.value === 'standby') return !d.alert_offline || d.health_status === 'standby';
+  return d.health_status === filter.value;
+}
+
+const searchText = (d: DeviceHealthItem) => [d.display_name, d.ip, d.hostname, d.group_name].filter(Boolean).join(' ').toLowerCase();
+
+function compareRows(a: DeviceHealthItem, b: DeviceHealthItem, dir: 1 | -1): number {
+  if (sortBy.value === 'score') return (a.health_score - b.health_score) * dir;
+  if (sortBy.value === 'latency') return ((a.latency.avg_ms ?? 999999) - (b.latency.avg_ms ?? 999999)) * dir;
+  if (sortBy.value === 'uptime') {
+    const cmp = compareUptime(a.uptime.uptime_pct, b.uptime.uptime_pct, dir);
+    return cmp !== 0 ? cmp : a.display_name.localeCompare(b.display_name);
+  }
+  return a.display_name.localeCompare(b.display_name) * dir;
+}
 
 function select(device: DeviceHealthItem) {
   selected.value = device;

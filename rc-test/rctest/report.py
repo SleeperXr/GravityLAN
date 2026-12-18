@@ -96,6 +96,9 @@ class Recorder:
         return condition
 
 
+_SUFFIX = {PASS: "", FAIL: " ❌ failed in rc-test", MANUAL: " (by hand)", SKIP: " (n/a)"}
+
+
 def render(meta: dict[str, str], checklist: list[Item], changes: list[Item], manual: list[Item],
            wording: dict[str, str] | None = None) -> str:
     """The report; ``wording`` maps a checklist title to its full text in docs/RELEASING.md."""
@@ -107,26 +110,29 @@ def render(meta: dict[str, str], checklist: list[Item], changes: list[Item], man
     lines += ["## Checklist", "", "Paste this block into the pre-release:", "", "```markdown"]
     for item in checklist:
         tick = "x" if item.result == PASS else " "
-        suffix = {PASS: "", FAIL: " ❌ failed in rc-test", MANUAL: " (by hand)", SKIP: " (n/a)"}[item.result]
         text = wording.get(item.title, f"**{item.title}**")
-        lines.append(f"- [{tick}] {text}{suffix}")
+        lines.append(f"- [{tick}] {text}{_SUFFIX[item.result]}")
     lines += ["```", ""]
 
     for title, items in (("Details", checklist), ("What changed (CHANGELOG)", changes), ("Checked by hand", manual)):
-        if not items:
-            continue
-        lines += [f"## {title}", ""]
-        for item in items:
-            lines.append(f"### {_ICON[item.result]} {item.title}")
-            if item.seconds:
-                lines.append(f"_{item.seconds:.0f}s_")
-            lines.append("")
-            for step in item.steps:
-                lines.append(f"- {_ICON[step.status]} {step.text}")
-            if item.note:
-                lines.append(f"- 📝 {item.note}")
-            lines.append("")
+        if items:
+            lines += [f"## {title}", ""]
+            for item in items:
+                lines += _item_lines(item)
     return "\n".join(lines)
+
+
+def _item_lines(item: Item) -> list[str]:
+    """One item of a details section: heading, duration, its steps and the note."""
+    lines = [f"### {_ICON[item.result]} {item.title}"]
+    if item.seconds:
+        lines.append(f"_{item.seconds:.0f}s_")
+    lines.append("")
+    lines += [f"- {_ICON[step.status]} {step.text}" for step in item.steps]
+    if item.note:
+        lines.append(f"- 📝 {item.note}")
+    lines.append("")
+    return lines
 
 
 def summary(items: list[Item]) -> dict[str, int]:

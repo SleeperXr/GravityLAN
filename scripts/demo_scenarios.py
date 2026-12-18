@@ -481,6 +481,13 @@ class _CompanyBuilder:
 
     def build_proxmox(self) -> None:
         """Proxmox cluster, storage, and all guest VMs / containers."""
+        self._build_pve_nodes()
+        self._build_storage()
+        self._build_vms()
+        self._build_cluster_services()
+
+    def _build_pve_nodes(self) -> None:
+        """Four Proxmox nodes with cluster and backup interfaces, and the backup server."""
         nodes = {"pve-01": ("ToR Rack A", 41), "pve-02": ("ToR Rack A", 47), "pve-03": ("ToR Rack B", 55), "pve-04": ("ToR Rack B", 38)}
         for i, (name, (tor, cpu)) in enumerate(nodes.items(), start=1):
             ceph = [("Ceph Dashboard", "https", 8443, True)] if i == 1 else []
@@ -501,6 +508,7 @@ class _CompanyBuilder:
         self.link("ToR Rack B", "pbs-01", "10GbE")
         self.interfaces.append(("pbs-01", "10.20.20.20", "server", 20, "Management"))
 
+    def _build_storage(self) -> None:
         self.add(DeviceSpec("TrueNAS", "10.20.20.30", "nas", "NAS / Storage",
                             flags={"subtype": "TrueNAS SCALE", "vendor": "iXsystems"},
                             services=[("Web UI", "https", 443, True), ("SMB", "smb", 445, True), ("NFS", "nfs", 2049, True), _SSH],
@@ -514,7 +522,8 @@ class _CompanyBuilder:
                             profile=("Synology DSM 7.2.2 (Linux 4.4)", 32, 17, "0.3.9")))
         self.link("ToR Rack B", "Archiv-NAS", "10GbE")
 
-        # Guests on the nodes: VMs and containers
+    def _build_vms(self) -> None:
+        """Guests on the nodes: the first VMs."""
         self.add(DeviceSpec("dc-01", "10.20.20.101", "server", "Server", flags=_vm("pve-01", subtype="Samba AD DC"),
                             services=[("LDAP", "ldap", 389, True), ("Kerberos", "kerberos", 88, True), _SSH],
                             profile=(_UBUNTU, 8, 12, CURRENT_AGENT)))
@@ -536,6 +545,9 @@ class _CompanyBuilder:
                             services=[("Portainer", "https", 9443, True), _SSH], profile=(_DEBIAN, 32, 63, CURRENT_AGENT)))
         self.add(DeviceSpec("monitoring", "10.20.20.121", "webui", "Web Interfaces", flags=_vm("pve-03", subtype="Zabbix 7"),
                             services=[("Zabbix", "https", 443, True), _SSH], profile=(_UBUNTU, 8, 33, CURRENT_AGENT)))
+
+    def _build_cluster_services(self) -> None:
+        """k3s, the bastion, IoT guests, and the containers on pve-04 and docker-01."""
         for i, role in enumerate(("master", "worker-1", "worker-2"), start=1):
             self.add(DeviceSpec(f"k3s-{role}", f"10.20.20.13{i}", "server", "Server", flags=_vm("pve-03", subtype="k3s"),
                                 services=[("Kubernetes API", "https", 6443, True), _SSH],
@@ -561,19 +573,24 @@ class _CompanyBuilder:
 
     def build_offices(self) -> None:
         """Wired workstations, printers, and mobile devices across floors."""
+        self._build_desks()
+        self._build_printers()
+        self._build_office_wireless()
+
+    def _build_desks(self) -> None:
+        """Wired workstations per department; the first three developer machines run the agent."""
         desks = [("empfang", "EG", 1), ("gf", "OG2", 1), ("buchhaltung", "OG1", 3), ("vertrieb", "OG1", 4),
                  ("entwicklung", "OG2", 6), ("lager", "Lager", 2), ("werkstatt", "Werkstatt", 2)]
-        host = 20
-        for dept, floor, count in desks:
-            for n in range(1, count + 1):
-                host += 1
-                name = f"ws-{dept}-{n:02d}"
-                agent = (("Fedora Linux 40 (Workstation)", 32, 24 + 7 * n, CURRENT_AGENT) if dept == "entwicklung" and n <= 3 else None)
-                self.add(DeviceSpec(name, f"10.20.50.{host}", "unknown", "Clients",
-                                    flags={"subtype": "Linux Workstation", "vendor": "Lenovo"},
-                                    services=[_SSH] if agent else [], profile=agent))
-                self.link(_FLOORS[floor][0], name, "1GbE")
+        seats = [(dept, floor, n) for dept, floor, count in desks for n in range(1, count + 1)]
+        for host, (dept, floor, n) in enumerate(seats, start=21):
+            name = f"ws-{dept}-{n:02d}"
+            agent = (("Fedora Linux 40 (Workstation)", 32, 24 + 7 * n, CURRENT_AGENT) if dept == "entwicklung" and n <= 3 else None)
+            self.add(DeviceSpec(name, f"10.20.50.{host}", "unknown", "Clients",
+                                flags={"subtype": "Linux Workstation", "vendor": "Lenovo"},
+                                services=[_SSH] if agent else [], profile=agent))
+            self.link(_FLOORS[floor][0], name, "1GbE")
 
+    def _build_printers(self) -> None:
         printers = [("Drucker EG", "EG", "Brother"), ("Drucker OG1", "OG1", "Kyocera"), ("Farbdrucker OG2", "OG2", "HP"),
                     ("Plotter Werkstatt", "Werkstatt", "Canon"), ("Etikettendrucker Lager", "Lager", "Zebra")]
         for i, (name, floor, vendor) in enumerate(printers):
@@ -582,6 +599,8 @@ class _CompanyBuilder:
                                 services=[("IPP", "ipp", 631, True), ("Web UI", "http", 80, True)]))
             self.link(_FLOORS[floor][0], name, "1GbE")
 
+    def _build_office_wireless(self) -> None:
+        """Notebooks, phones, scanners and a tablet on the floors' access points."""
         wireless = ([(f"nb-vertrieb-{n:02d}", "OG1", "Linux Notebook", "Dell") for n in range(1, 6)]
                     + [(f"nb-entwicklung-{n:02d}", "OG2", "Linux Notebook", "Framework") for n in range(1, 5)]
                     + [(f"Diensthandy {n:02d}", floor, "Android", "Google") for n, floor in enumerate(["EG", "OG1", "OG1", "OG2", "OG2", "Lager", "Werkstatt"], start=1)]

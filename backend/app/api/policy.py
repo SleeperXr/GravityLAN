@@ -104,6 +104,14 @@ def _validated(p: Policy) -> Policy:
     return p
 
 
+def _check_scope_argument(callers: frozenset[str], scope) -> None:
+    """A route open to API tokens names its scope; any other route names none."""
+    if API_TOKEN in callers and scope is _UNSET:
+        raise ValueError("Routes open to API tokens name their scope (scope=None: any token)")
+    if API_TOKEN not in callers and scope not in (_UNSET, None):
+        raise ValueError("A scope only applies when API tokens may call the route")
+
+
 def policy(
     *,
     scope: str | None = _UNSET,
@@ -124,10 +132,7 @@ def policy(
     ``channel`` marks a WebSocket and names its query-token rules (logs, scanner, agent, ssh).
     """
     callers = frozenset(callers)
-    if API_TOKEN in callers and scope is _UNSET:
-        raise ValueError("Routes open to API tokens name their scope (scope=None: any token)")
-    if API_TOKEN not in callers and scope not in (_UNSET, None):
-        raise ValueError("A scope only applies when API tokens may call the route")
+    _check_scope_argument(callers, scope)
     p = _validated(Policy(
         callers=callers,
         scope=None if scope is _UNSET else scope,
@@ -178,35 +183,49 @@ async def _refuse(conn: HTTPConnection, p: Policy, kind: str) -> None:
     raise HTTPException(status_code=403, detail=TOKEN_FORBIDDEN_MESSAGE if kind == API_TOKEN else SESSION_REQUIRED_MESSAGE)
 
 
+async def _identify(conn: HTTPConnection, p: Policy, db: AsyncSession) -> str:
+    """Who is calling: a bearer-only route takes only the Authorization header once setup is done."""
+    from app.api import auth
+
+    if p.bearer_only and await auth._setup_completed(db):
+        return await auth.authenticate_bearer_only(conn, db)
+    return await auth._resolve_admin(
+        conn, conn.headers.get("authorization"), conn.query_params.get("token"), db,
+        setup_open=p.setup == "open",
+    )
+
+
+def _check_token_scope(conn: HTTPConnection, p: Policy, kind: str) -> None:
+    """An API token must carry the route's scope."""
+    if kind != API_TOKEN or not p.scope:
+        return
+    from app.api import auth
+
+    scopes = getattr(getattr(conn, "state", None), auth.STATE_TOKEN_SCOPES, None) or set()
+    if p.scope not in scopes:
+        raise auth._missing_scope_error(p.scope, conn.scope.get("method", "GET"))
+
+
+async def _authorize(conn: HTTPConnection, p: Policy, identity: str) -> None:
+    """Refuse a caller kind the route does not take, a missing token scope or a missing step-up."""
+    kind = caller_kind(identity)
+    if kind not in p.callers:
+        await _refuse(conn, p, kind)
+    _check_token_scope(conn, p, kind)
+    if p.step_up:
+        stepup.check(conn, p.step_up)
+
+
 def _http_dependency(p: Policy):
     async def enforce_policy(conn: HTTPConnection, db: AsyncSession = Depends(get_db)) -> str | None:
         if p.public:
             _set_state(conn, STATE_POLICY_PASSED, True)
             return None
-        from app.api import auth
-
-        if p.bearer_only and await auth._setup_completed(db):
-            identity = await auth.authenticate_bearer_only(conn, db)
-        else:
-            identity = await auth._resolve_admin(
-                conn, conn.headers.get("authorization"), conn.query_params.get("token"), db,
-                setup_open=p.setup == "open",
-            )
+        identity = await _identify(conn, p, db)
         remember_actor(conn, identity)
         _set_state(conn, STATE_IDENTITY, identity)
-        if identity == "setup_mode":
-            _set_state(conn, STATE_POLICY_PASSED, True)
-            return identity
-
-        kind = caller_kind(identity)
-        if kind not in p.callers:
-            await _refuse(conn, p, kind)
-        if kind == API_TOKEN and p.scope:
-            scopes = getattr(getattr(conn, "state", None), auth.STATE_TOKEN_SCOPES, None) or set()
-            if p.scope not in scopes:
-                raise auth._missing_scope_error(p.scope, conn.scope.get("method", "GET"))
-        if p.step_up:
-            stepup.check(conn, p.step_up)
+        if identity != "setup_mode":
+            await _authorize(conn, p, identity)
         _set_state(conn, STATE_POLICY_PASSED, True)
         return identity
 

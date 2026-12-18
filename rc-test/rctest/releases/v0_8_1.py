@@ -71,18 +71,28 @@ def mac_conflict(ctx: Context) -> None:
     hit = next((g for g in conflicts if g.get("observed_mac", "").lower() == MAC["dev-conflict-b"]), None)
     rec.check(hit is not None, "the scan reports the MAC conflict (Devices → MAC conflicts)", f"conflicts: {conflicts}")
 
+    events = _wait_for_hook_events("/conflict", 60)
+    text = str(events[0]["body"] if events else {})
+    rec.check(bool(events) and "mac_conflict" in text, "webhook target receives device.mac_conflict", f"got {text[:200]}")
+    rec.check(MAC["dev-conflict-b"] in text.lower() or IP["dev-conflict"] in text, "the event names the address or the foreign MAC")
+    _check_unconfirmed(ctx, c)
+
+
+def _wait_for_hook_events(path: str, seconds: float) -> list:
+    """Events the lab's webhook target received at ``path``, polled until one arrives or time runs out."""
     events: list = []
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        events = [e for e in Client(f"http://{IP['webhook']}").get("/events") if e["path"] == "/conflict"]
+        events = [e for e in Client(f"http://{IP['webhook']}").get("/events") if e["path"] == path]
         if events:
             break
         time.sleep(2)
-    body = events[0]["body"] if events else {}
-    text = str(body)
-    rec.check(bool(events) and "mac_conflict" in text, "webhook target receives device.mac_conflict", f"got {text[:200]}")
-    rec.check(MAC["dev-conflict-b"] in text.lower() or IP["dev-conflict"] in text, "the event names the address or the foreign MAC")
+    return events
 
+
+def _check_unconfirmed(ctx: Context, c: Client) -> None:
+    """The conflicted device and its health detail are marked 'Status unconfirmed'."""
+    rec = ctx.rec
     device = c.device_by_ip(IP["dev-conflict"])
     rec.check(bool(device and device.get("presence_frozen")), "the device is marked 'Status unconfirmed' (presence_frozen)")
     health = c.get(f"/api/health/device/{device['id']}") if device else {}
@@ -100,7 +110,7 @@ def two_live_boxes(ctx: Context) -> None:
     if not c.device_by_ip(ip):
         c.request("POST", f"/api/devices/add-from-ip?ip={ip}")
     device = c.device_by_ip(ip)
-    rec.check(bool(device) and (device.get("mac") or "").lower() == mac_a, f"device at {ip} is known with MAC {mac_a}",
+    rec.check(bool(device) and _lower_mac(device, "mac") == mac_a, f"device at {ip} is known with MAC {mac_a}",
               f"device: {device}")
     if not device:
         return
@@ -108,28 +118,42 @@ def two_live_boxes(ctx: Context) -> None:
     ctx.lab.up("dev-twin-b")
     rec.ok(f"a second box (MAC {mac_b}) answers at {ip} too, the first keeps running")
     try:
-        c.start_scan([SUBNET])
-        conflicts = c.get("/api/devices/mac-conflicts")
-        hit = next((g for g in conflicts if (g.get("observed_mac") or "").lower() == mac_b), None)
-        rec.check(hit is not None, "the scan hears both and reports the MAC conflict", f"conflicts: {conflicts}")
-        c.start_scan([SUBNET])
-        time.sleep(15)  # a few passes of the ARP-only scan, which sees just one of them
-        device = c.device_by_ip(ip) or {}
-        rec.check(bool(device.get("presence_frozen")),
-                  "the conflict stays open over further scans while both still answer (Status unconfirmed)")
+        device = _check_twins_conflict(ctx, c, ip, mac_b)
     finally:
         ctx.lab.rm("dev-twin-b")
+    _check_twin_gone(ctx, c, ip, mac_a, mac_b, device["id"])
+    ctx.lab.rm("dev-twin-a")
 
-    device_id = device["id"]
+
+def _lower_mac(entry: dict | None, field: str) -> str:
+    return ((entry or {}).get(field) or "").lower()
+
+
+def _check_twins_conflict(ctx: Context, c: Client, ip: str, mac_b: str) -> dict:
+    """Both boxes answer: the conflict is reported and stays open over further scans; returns the device."""
+    rec = ctx.rec
+    c.start_scan([SUBNET])
+    conflicts = c.get("/api/devices/mac-conflicts")
+    hit = next((g for g in conflicts if _lower_mac(g, "observed_mac") == mac_b), None)
+    rec.check(hit is not None, "the scan hears both and reports the MAC conflict", f"conflicts: {conflicts}")
+    c.start_scan([SUBNET])
+    time.sleep(15)  # a few passes of the ARP-only scan, which sees just one of them
+    device = c.device_by_ip(ip) or {}
+    rec.check(bool(device.get("presence_frozen")),
+              "the conflict stays open over further scans while both still answer (Status unconfirmed)")
+    return device
+
+
+def _check_twin_gone(ctx: Context, c: Client, ip: str, mac_a: str, mac_b: str, device_id: int) -> None:
+    """With the second box gone, the next scan closes the conflict and keeps the device and its MAC."""
     c.start_scan([SUBNET])
     after = c.device_by_ip(ip)
     conflicts = c.get("/api/devices/mac-conflicts")
-    gone = not any((g.get("observed_mac") or "").lower() == mac_b for g in conflicts)
-    kept = bool(after) and after.get("id") == device_id and (after.get("mac") or "").lower() == mac_a
-    rec.check(gone and kept and not after.get("presence_frozen"),
-              "once the second box is gone, the next scan closes the conflict by itself (same device, same MAC)",
-              f"device: {after}, conflicts: {conflicts}")
-    ctx.lab.rm("dev-twin-a")
+    gone = not any(_lower_mac(g, "observed_mac") == mac_b for g in conflicts)
+    kept = bool(after) and after.get("id") == device_id and _lower_mac(after, "mac") == mac_a
+    ctx.rec.check(gone and kept and not after.get("presence_frozen"),
+                  "once the second box is gone, the next scan closes the conflict by itself (same device, same MAC)",
+                  f"device: {after}, conflicts: {conflicts}")
 
 
 def conflict_service_outage(ctx: Context) -> None:

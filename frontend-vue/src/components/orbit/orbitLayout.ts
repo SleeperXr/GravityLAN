@@ -158,6 +158,53 @@ function branchFan(branchBodies: OrbitBody[], fans: Map<number, Fan>, scale: num
   });
 }
 
+type FanBranch = ReturnType<typeof branchFan>[number];
+
+/** The arc the leaves claim before the branches get theirs. */
+function leafNeedOf(leafCount: number, span: number, ringMin: number): number {
+  if (!leafCount) return 0;
+  return Math.min(span / 2, (leafCount * SLOT) / (ringMin + (MAX_LEAF_RINGS - 1) * RING_STEP));
+}
+
+/** Squeeze the branch wedges by one factor when they do not fit into ``room``, moving each out only as far as it must. */
+function squeezeBranches(branches: FanBranch[], fans: Map<number, Fan>, room: number): FanBranch[] {
+  const wanted = branches.reduce((s, b) => s + b.arc, 0);
+  if (wanted <= room) return branches;
+  const squeeze = room / wanted;
+  return branches.map((b) => {
+    const arc = b.arc * squeeze;
+    const local = fans.get(b.body.id)!.local;
+    return { ...b, arc, dist: Math.round(Math.max(b.dist, (local + SUB_GAP / 2) / Math.sin(Math.min(arc, Math.PI) / 2))) };
+  });
+}
+
+/** Stretch the branches over the full circle when room is left; none is left afterwards. */
+function spreadOverRest(branches: FanBranch[], rest: number): { branches: FanBranch[]; rest: number } {
+  if (rest <= 0 || !branches.length) return { branches, rest };
+  const used = TAU - rest;
+  return { branches: branches.map((b) => ({ ...b, arc: (b.arc / used) * TAU })), rest: 0 };
+}
+
+/** The fan of a body whose branch subtrees are measured already. */
+function fanOf(branchBodies: OrbitBody[], leaves: OrbitBody[], fans: Map<number, Fan>, isRoot: boolean): Fan {
+  const span = isRoot ? TAU : MOON_FAN;
+  const ringMin = isRoot ? STAR_MOON_RING_MIN : MOON_RING_MIN;
+
+  // Branches on their shortest hop. When their wedges do not fit next to the leaves, squeeze them by the same factor
+  // and move a branch out only as far as its own leaf ring needs to stay inside its narrower wedge: subtrees point
+  // away from the parent, so pushing every branch out would only stretch the edges.
+  const squeezed = squeezeBranches(branchFan(branchBodies, fans, 1), fans, span - leafNeedOf(leaves.length, span, ringMin));
+  const left = Math.max(span - squeezed.reduce((s, b) => s + b.arc, 0), 0);
+  const rings = leaves.length ? packRings(leaves.length, Math.max(left, 0.01), ringMin) : [];
+  // The root shares a full circle: spread the branches when nothing else needs the room
+  const { branches, rest } = isRoot && !leaves.length ? spreadOverRest(squeezed, left) : { branches: squeezed, rest: left };
+  const leafArc = leafArcOf(rings, rest, isRoot);
+  const leafReach = rings.length ? outerRing(rings) + BODY_RADIUS.moon + LABEL_PAD : 0;
+  const branchReach = Math.max(0, ...branches.map((b) => b.dist + fans.get(b.body.id)!.reach));
+  const local = Math.max(BODY_RADIUS.star + LABEL_PAD, leafReach);
+  return { branches, leaves, rings, leafArc, reach: Math.max(local, branchReach), local };
+}
+
 /** Measure every subtree bottom-up: how far its children sit and how big a disc it needs. */
 function measureFans(roots: OrbitBody[], kids: Map<number, OrbitBody[]>): Map<number, Fan> {
   const fans = new Map<number, Fan>();
@@ -170,37 +217,7 @@ function measureFans(roots: OrbitBody[], kids: Map<number, OrbitBody[]>): Map<nu
     const branchBodies = children.filter((c) => (kids.get(c.id) ?? []).length > 0);
     const leaves = moonOrder(children.filter((c) => !branchBodies.includes(c)));
     for (const c of branchBodies) measure(c, false);
-    const span = isRoot ? TAU : MOON_FAN;
-    const ringMin = isRoot ? STAR_MOON_RING_MIN : MOON_RING_MIN;
-
-    // Branches on their shortest hop. When their wedges do not fit next to the leaves, squeeze them by the same factor
-    // and move a branch out only as far as its own leaf ring needs to stay inside its narrower wedge: subtrees point
-    // away from the parent, so pushing every branch out would only stretch the edges.
-    const leafNeed = leaves.length ? Math.min(span / 2, (leaves.length * SLOT) / (ringMin + (MAX_LEAF_RINGS - 1) * RING_STEP)) : 0;
-    let branches = branchFan(branchBodies, fans, 1);
-    const wanted = branches.reduce((s, b) => s + b.arc, 0);
-    if (wanted > span - leafNeed) {
-      const squeeze = (span - leafNeed) / wanted;
-      branches = branches.map((b) => {
-        const arc = b.arc * squeeze;
-        const local = fans.get(b.body.id)!.local;
-        return { ...b, arc, dist: Math.round(Math.max(b.dist, (local + SUB_GAP / 2) / Math.sin(Math.min(arc, Math.PI) / 2))) };
-      });
-    }
-    let rest = Math.max(span - branches.reduce((s, b) => s + b.arc, 0), 0);
-    const rings = leaves.length ? packRings(leaves.length, Math.max(rest, 0.01), ringMin) : [];
-
-    // The root shares a full circle: spread the branches when nothing else needs the room
-    if (isRoot && !leaves.length && rest > 0 && branches.length) {
-      const used = TAU - rest;
-      branches = branches.map((b) => ({ ...b, arc: (b.arc / used) * TAU }));
-      rest = 0;
-    }
-    const leafArc = leafArcOf(rings, rest, isRoot);
-    const leafReach = rings.length ? outerRing(rings) + BODY_RADIUS.moon + LABEL_PAD : 0;
-    const branchReach = Math.max(0, ...branches.map((b) => b.dist + fans.get(b.body.id)!.reach));
-    const local = Math.max(BODY_RADIUS.star + LABEL_PAD, leafReach);
-    fans.set(body.id, { branches, leaves, rings, leafArc, reach: Math.max(local, branchReach), local });
+    fans.set(body.id, fanOf(branchBodies, leaves, fans, isRoot));
     visiting.delete(body.id);
   }
 

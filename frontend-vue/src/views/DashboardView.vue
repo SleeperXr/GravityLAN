@@ -124,18 +124,29 @@ const filtering = computed(() => !editMode.value && (query.value.trim() !== '' |
 const filteredDevices = computed(() => {
   if (!filtering.value) return store.devices;
   const words = query.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  return store.devices.filter((d) => {
-    if (statusFilter.value === 'online' && !d.is_online) return false;
-    if (statusFilter.value === 'offline' && d.is_online) return false;
-    if (lineFilter.value !== null && d.subnet_id !== lineFilter.value && !d.interfaces?.some((i) => i.subnet_id === lineFilter.value)) return false;
-    if (words.length === 0) return true;
-    const hay = [deviceLabel(d), d.hostname, d.ip, d.mac, d.vendor, d.notes, d.parent_name, ...(d.interfaces ?? []).map((i) => i.ip), ...d.services.map((s) => `${s.name} ${s.port}`)]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase();
-    return words.every((w) => hay.includes(w));
-  });
+  return store.devices.filter((d) => matchesStatus(d) && onLine(d) && matchesWords(d, words));
 });
+
+function matchesStatus(d: Device): boolean {
+  if (statusFilter.value === 'online') return d.is_online;
+  return statusFilter.value !== 'offline' || !d.is_online;
+}
+
+/** On the chosen line through its main address or any interface. */
+function onLine(d: Device): boolean {
+  const line = lineFilter.value;
+  return line === null || d.subnet_id === line || !!d.interfaces?.some((i) => i.subnet_id === line);
+}
+
+/** Every search word occurs in the device's names, addresses, notes or services. */
+function matchesWords(d: Device, words: string[]): boolean {
+  if (words.length === 0) return true;
+  const hay = [deviceLabel(d), d.hostname, d.ip, d.mac, d.vendor, d.notes, d.parent_name, ...(d.interfaces ?? []).map((i) => i.ip), ...d.services.map((s) => `${s.name} ${s.port}`)]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return words.every((w) => hay.includes(w));
+}
 
 /** Named groups with devices, then the unassigned devices (also shown alone when there are no groups). */
 const sections = computed(() => {

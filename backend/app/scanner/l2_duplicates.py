@@ -125,32 +125,51 @@ async def add_duplicate_answers(hosts: list[dict], cancel_event: asyncio.Event |
         return 0
 
 
+def _mark_verified(entries: list[dict], documented_mac: str) -> None:
+    """Only the documented MAC answered: its entries are verified at layer 2."""
+    for h in entries:
+        if normalise_mac(h.get("mac")) == documented_mac:
+            h["l2_verified"] = True
+
+
+async def _append_foreign_macs(hosts: list[dict], ip: str, macs: set[str], entries: list[dict]) -> int:
+    """Add an l2_duplicate entry for each MAC that answered at ``ip`` and the scan did not list; returns how many."""
+    known = {normalise_mac(h.get("mac")) for h in entries if is_usable_mac(h.get("mac"))}
+    new_macs = sorted(macs - known)
+    for mac in new_macs:
+        vendor = await asyncio.to_thread(get_vendor, mac)
+        hosts.append({"ip": ip, "mac": mac, "hostname": None, "vendor": vendor, "l2_duplicate": True})
+    return len(new_macs)
+
+
+async def _record_answer(hosts: list[dict], ip: str, macs: set, documented_mac: str) -> int:
+    """Mark the host verified when only its documented MAC answered, else append the foreign ones."""
+    entries = [h for h in hosts if h.get("ip") == ip]
+    if macs == {documented_mac}:
+        _mark_verified(entries, documented_mac)
+        return 0
+    return await _append_foreign_macs(hosts, ip, macs, entries)
+
+
+async def _documented_for(hosts: list[dict]) -> dict[str, str]:
+    """Documented MACs of the monitored addresses among the hosts that came with a usable MAC."""
+    with_mac = {h["ip"] for h in hosts if h.get("ip") and is_usable_mac(h.get("mac"))}
+    return await _documented_macs(with_mac) if with_mac else {}
+
+
 async def _add_duplicate_answers(hosts: list[dict], cancel_event: asyncio.Event | None) -> int:
     if not arping_path():
         return 0
-    with_mac = {h["ip"] for h in hosts if h.get("ip") and is_usable_mac(h.get("mac"))}
-    if not with_mac:
-        return 0
-    documented = await _documented_macs(with_mac)
+    documented = await _documented_for(hosts)
     if not documented:
         return 0
     answers = await probe_answering_macs(sorted(documented)[:MAX_PROBED_ADDRESSES], cancel_event)
 
     added = 0
     for ip, macs in answers.items():
-        if not macs:
-            continue  # quiet this time: proves nothing either way
-        entries = [h for h in hosts if h.get("ip") == ip]
-        if macs == {documented[ip]}:
-            for h in entries:
-                if normalise_mac(h.get("mac")) == documented[ip]:
-                    h["l2_verified"] = True
-            continue
-        known = {normalise_mac(h.get("mac")) for h in entries if is_usable_mac(h.get("mac"))}
-        for mac in sorted(macs - known):
-            vendor = await asyncio.to_thread(get_vendor, mac)
-            hosts.append({"ip": ip, "mac": mac, "hostname": None, "vendor": vendor, "l2_duplicate": True})
-            added += 1
+        # a quiet address proves nothing either way
+        if macs:
+            added += await _record_answer(hosts, ip, macs, documented[ip])
     if added:
         logger.info("Scan: arping heard %d further MAC(s) at monitored addresses", added)
     return added

@@ -31,16 +31,21 @@ const resultOptions = computed(() => [
   ...(['ok', 'failed', 'denied'] as const).map((r) => ({ value: r, label: t(`gv.audit.result.${r}`) })),
 ]);
 
+/** The filters as query parameters; ``more`` continues after the last loaded event. */
+function auditQuery(more: boolean) {
+  return {
+    action: AUDIT_CATEGORIES[category.value].join(',') || undefined,
+    result: result.value || undefined,
+    q: search.value.trim() || undefined,
+    before_id: more ? items.value.at(-1)?.id : undefined,
+  };
+}
+
 async function load(more = false) {
   const run = ++generation;
   loading.value = true;
   try {
-    const page = await api.getAuditEvents({
-      action: AUDIT_CATEGORIES[category.value].join(',') || undefined,
-      result: result.value || undefined,
-      q: search.value.trim() || undefined,
-      before_id: more ? items.value.at(-1)?.id : undefined,
-    });
+    const page = await api.getAuditEvents(auditQuery(more));
     if (run !== generation) return;
     items.value = more ? [...items.value, ...page.items] : page.items;
     hasMore.value = page.has_more;

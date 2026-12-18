@@ -102,7 +102,15 @@ export function sharedIncidentTime(incidents: Pick<HealthIncident, 'timestamp'>[
 export function historyEntry(item: DeviceHistoryResponse): TimelineEntry<DeviceHistoryResponse> {
   const key = item.status.toLowerCase();
   const up = isRecovery(key);
-  const info = key === 'ip_changed' || key === 'new_device' || key === 'info' || key === 'mac_changed';
-  const warn = key === 'mac_conflict' || key === 'flapping';
-  return { key: item.id, tone: up ? 'accent' : warn ? 'warn' : info ? 'info' : 'danger', hollow: up || info, data: item };
+  const info = INFO_STATUSES.has(key);
+  return { key: item.id, tone: historyTone(up, info, WARN_STATUSES.has(key)), hollow: up || info, data: item };
+}
+
+const INFO_STATUSES = new Set(['ip_changed', 'new_device', 'info', 'mac_changed']);
+const WARN_STATUSES = new Set(['mac_conflict', 'flapping']);
+
+function historyTone(up: boolean, info: boolean, warn: boolean): TimelineEntry<DeviceHistoryResponse>['tone'] {
+  if (up) return 'accent';
+  if (warn) return 'warn';
+  return info ? 'info' : 'danger';
 }

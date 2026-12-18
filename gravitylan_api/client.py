@@ -94,6 +94,19 @@ class GravityLANClient:
         except requests.exceptions.RequestException as e:
             raise GravityLANConnectionError(f"Failed to connect for login: {e}") from e
 
+    @staticmethod
+    def _back_off(attempt: int, error: Exception) -> None:
+        """Wait 2s, then 4s, before the next try; after the third failure raise GravityLANConnectionError."""
+        if attempt == 3:
+            raise GravityLANConnectionError(
+                f"Request failed after 3 attempts due to connection/timeout: {error}"
+            ) from error
+        backoff_time = 2**attempt
+        logger.warning(
+            f"Connection failure on attempt {attempt}/3. Retrying in {backoff_time}s..."
+        )
+        time.sleep(backoff_time)
+
     def _request(
         self,
         method: str,
@@ -106,10 +119,10 @@ class GravityLANClient:
         url = f"{self.base_url}{path}"
 
         # Exclude login/logout from auto-login checks to prevent infinite loops
-        is_auth_route = path.startswith("/api/auth/login") or path.startswith("/api/auth/logout")
+        is_auth_route = path.startswith(("/api/auth/login", "/api/auth/logout"))
 
         # Verify session presence if using password and not an auth route
-        if not self.token and not is_auth_route and not self.session.cookies.get("gravitylan_token"):
+        if not (self.token or is_auth_route or self.session.cookies.get("gravitylan_token")):
             self._ensure_login()
 
         for attempt in range(1, 4):
@@ -130,17 +143,7 @@ class GravityLANClient:
                 return self._handle_response(response)
 
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
-                if attempt == 3:
-                    raise GravityLANConnectionError(
-                        f"Request failed after 3 attempts due to connection/timeout: {e}"
-                    ) from e
-
-                # Exponential backoff: 2s, 4s
-                backoff_time = 2**attempt
-                logger.warning(
-                    f"Connection failure on attempt {attempt}/3. Retrying in {backoff_time}s..."
-                )
-                time.sleep(backoff_time)
+                self._back_off(attempt, e)
             except requests.exceptions.RequestException as e:
                 # Catch other requests anomalies (e.g. TooManyRedirects)
                 raise GravityLANError(f"API request encountered an error: {e}") from e

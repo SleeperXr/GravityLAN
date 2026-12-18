@@ -58,29 +58,52 @@ export type ParseResult = { ok: true; theme: Omit<CustomTheme, 'id'> } | { ok: f
  * ("format" is optional; it lets the file say what it is.)
  */
 export function parseDesign(text: string): ParseResult {
-  if (text.length > MAX_FILE_BYTES) return { ok: false, error: { key: 'too_large', params: { max: MAX_FILE_BYTES / 1000 } } };
+  if (text.length > MAX_FILE_BYTES) return fail('too_large', { max: MAX_FILE_BYTES / 1000 });
+  const raw = parseObject(text);
+  if (raw === 'not_json' || raw === 'not_object') return fail(raw);
+
+  const name = typeof raw.name === 'string' ? raw.name.trim() : '';
+  const headerError = checkHeader(name, raw);
+  if (headerError) return headerError;
+  if (!isPlainObject(raw.colors)) return fail('colors');
+  const checked = checkColors(raw.colors);
+  if ('error' in checked) return { ok: false, error: checked.error };
+  return { ok: true, theme: { name, base: raw.base as CustomTheme['base'], colors: checked.colors } };
+}
+
+/** The name (1..MAX_NAME characters) and the base (dark or light). */
+function checkHeader(name: string, raw: Record<string, unknown>): ParseResult | null {
+  if (!name || name.length > MAX_NAME) return fail('name', { max: MAX_NAME });
+  if (raw.base !== 'dark' && raw.base !== 'light') return fail('base');
+  return null;
+}
+
+const fail = (key: DesignError['key'], params?: DesignError['params']): ParseResult => ({
+  ok: false,
+  error: params ? { key, params } : { key },
+});
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** The parsed JSON object, or which check it failed. */
+function parseObject(text: string): Record<string, unknown> | 'not_json' | 'not_object' {
   let data: unknown;
   try {
     data = JSON.parse(text);
   } catch {
-    return { ok: false, error: { key: 'not_json' } };
+    return 'not_json';
   }
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return { ok: false, error: { key: 'not_object' } };
-  const raw = data as Record<string, unknown>;
+  return isPlainObject(data) ? data : 'not_object';
+}
 
-  const name = typeof raw.name === 'string' ? raw.name.trim() : '';
-  if (!name || name.length > MAX_NAME) return { ok: false, error: { key: 'name', params: { max: MAX_NAME } } };
-  if (raw.base !== 'dark' && raw.base !== 'light') return { ok: false, error: { key: 'base' } };
-  if (!raw.colors || typeof raw.colors !== 'object' || Array.isArray(raw.colors)) return { ok: false, error: { key: 'colors' } };
-
-  const entries = Object.entries(raw.colors as Record<string, unknown>);
+/** Lower-cased colours when every key is a known token and every value a hex colour, else the error. */
+function checkColors(raw: Record<string, unknown>): { colors: CustomTheme['colors'] } | { error: DesignError } {
+  const entries = Object.entries(raw);
   const unknown = entries.map(([k]) => k).filter((k) => !TOKENS.has(k));
-  if (unknown.length) return { ok: false, error: { key: 'unknown_keys', params: { keys: unknown.slice(0, 5).join(', ') } } };
+  if (unknown.length) return { error: { key: 'unknown_keys', params: { keys: unknown.slice(0, 5).join(', ') } } };
   const bad = entries.find(([, v]) => typeof v !== 'string' || !HEX.test(v));
-  if (bad) return { ok: false, error: { key: 'bad_value', params: { key: bad[0] } } };
-
-  const colors = Object.fromEntries(entries.map(([k, v]) => [k, (v as string).toLowerCase()])) as CustomTheme['colors'];
-  return { ok: true, theme: { name, base: raw.base, colors } };
+  if (bad) return { error: { key: 'bad_value', params: { key: bad[0] } } };
+  return { colors: Object.fromEntries(entries.map(([k, v]) => [k, (v as string).toLowerCase()])) as CustomTheme['colors'] };
 }
 
 function readStored(): CustomTheme[] {

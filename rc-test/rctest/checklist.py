@@ -190,16 +190,32 @@ def compare(rec, before: dict, after: dict, what: str, parts=("devices", "groups
     for part in parts:
         a, b = before.get(part), after.get(part)
         if part == "devices":
-            lost = sorted(set(a) - set(b))
-            changed = sorted(k for k in a if k in b and a[k] != b[k])
-            detail = f"lost {lost}" if lost else ""
-            if changed:
-                k = changed[0]
-                diff = {f: (a[k][f], b[k][f]) for f in a[k] if a[k][f] != b[k].get(f)}
-                detail += f" changed {len(changed)}, e.g. {k}: {diff}"
-            rec.check(not lost and not changed, f"{what}: all {len(a)} devices with names, groups and rack places", detail.strip())
+            _compare_devices(rec, a, b, what)
         else:
             rec.check(a == b, f"{what}: {part.replace('_', ' ')} the same ({len(a)})", f"before {a}, after {b}")
+
+
+def _compare_devices(rec, a: dict, b: dict, what: str) -> None:
+    """Every device kept, with the same name, group and rack place; the detail names the first difference."""
+    lost = sorted(set(a) - set(b))
+    changed = sorted(k for k in a if k in b and a[k] != b[k])
+    detail = f"lost {lost}" if lost else ""
+    if changed:
+        k = changed[0]
+        diff = {f: (a[k][f], b[k][f]) for f in a[k] if a[k][f] != b[k].get(f)}
+        detail += f" changed {len(changed)}, e.g. {k}: {diff}"
+    rec.check(not lost and not changed, f"{what}: all {len(a)} devices with names, groups and rack places", detail.strip())
+
+
+def _check_migration_copy(ctx: Context) -> None:
+    """An upgrade to another version leaves a copy of the database in data/backups."""
+    rec = ctx.rec
+    backups = ctx.lab.exec("upgrade", "sh", "-c", "ls /app/data/backups 2>/dev/null || true").split()
+    copies = [b for b in backups if b.startswith("gravitylan-") and b.endswith(".db")]
+    rec.check(bool(copies), f"copy of the database before the migration in data/backups ({', '.join(backups) or 'none'})")
+    if copies and not any(b.startswith(f"gravitylan-{ctx.old_version}-") for b in copies):
+        # Releases before 0.8.0 do not write data/.last_version, so the copy cannot name them
+        rec.skip(f"the copy does not name {ctx.old_version}: that release did not record its version yet")
 
 
 def upgrade(ctx: Context) -> None:
@@ -221,13 +237,8 @@ def upgrade(ctx: Context) -> None:
     compare(rec, before, after, "after the upgrade")
     webhooks = [w["url"] for w in c.get("/api/webhooks")]
     rec.check(webhooks == ctx.state["webhooks_before"], "webhooks kept")
-    backups = ctx.lab.exec("upgrade", "sh", "-c", "ls /app/data/backups 2>/dev/null || true").split()
     if ctx.old_version != ctx.image_version:
-        copies = [b for b in backups if b.startswith("gravitylan-") and b.endswith(".db")]
-        rec.check(bool(copies), f"copy of the database before the migration in data/backups ({', '.join(backups) or 'none'})")
-        if copies and not any(b.startswith(f"gravitylan-{ctx.old_version}-") for b in copies):
-            # Releases before 0.8.0 do not write data/.last_version, so the copy cannot name them
-            rec.skip(f"the copy does not name {ctx.old_version}: that release did not record its version yet")
+        _check_migration_copy(ctx)
     log_errors(ctx, "upgrade", since)
     ctx.state["upgrade_snapshot"] = after
     if ctx.browser:
@@ -396,40 +407,87 @@ def _tags(repo: Path, out_root: Path | None = None) -> dict[str, str]:
     """Tags -> commit. The wrappers write `git show-ref --tags -d` to out/tags.txt, which also works for a
     worktree (whose .git points to a path outside the mounted checkout); otherwise .git is read directly."""
     listing = out_root / "tags.txt" if out_root else None
-    if listing and listing.is_file():
-        tags: dict[str, str] = {}
-        for line in listing.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-            sha, _, ref = line.strip().partition(" refs/tags/")
-            if not ref:
-                continue
-            if ref.endswith("^{}"):
-                tags[ref[:-3]] = sha  # peeled annotated tag wins
-            else:
-                tags.setdefault(ref, sha)
-        if tags:
-            return tags
+    tags = _listed_tags(listing) if listing and listing.is_file() else {}
+    if tags:
+        return tags
+    git = _git_dir(repo)
+    if git is None:
+        return {}
+    tags = _packed_tags(git / "packed-refs")
+    tags.update(_loose_tags(git / "refs" / "tags"))
+    return tags
+
+
+def _loose_tags(loose: Path) -> dict[str, str]:
+    """Tag files under refs/tags, by their path with forward slashes."""
+    if not loose.is_dir():
+        return {}
+    return {str(ref.relative_to(loose)).replace("\\", "/"): ref.read_text().strip() for ref in loose.rglob("*") if ref.is_file()}
+
+
+def _listed_tags(listing: Path) -> dict[str, str]:
+    """Tags from `git show-ref --tags -d` output; the peeled commit of an annotated tag wins."""
+    tags: dict[str, str] = {}
+    for line in listing.read_text(encoding="utf-8-sig", errors="replace").splitlines():
+        sha, _, ref = line.strip().partition(" refs/tags/")
+        if not ref:
+            continue
+        if ref.endswith("^{}"):
+            tags[ref[:-3]] = sha
+        else:
+            tags.setdefault(ref, sha)
+    return tags
+
+
+def _git_dir(repo: Path) -> Path | None:
+    """The repository's git directory, following a worktree's gitdir and commondir; None without one."""
     git = repo / ".git"
     if git.is_file():  # a worktree: "gitdir: ..."
         git = Path(git.read_text().split(":", 1)[1].strip())
     if not git.is_dir():
-        return {}
+        return None
     if (git / "commondir").is_file():
         git = (git / (git / "commondir").read_text().strip()).resolve()
-    tags = {}
-    packed = git / "packed-refs"
-    if packed.is_file():
-        last = None
-        for line in packed.read_text().splitlines():
-            if line.startswith("^") and last:
-                tags[last] = line[1:].strip()  # peeled annotated tag
-            elif " refs/tags/" in line:
-                sha, ref = line.split(" ", 1)
-                last = ref.removeprefix("refs/tags/")
-                tags[last] = sha
-    for ref in (git / "refs" / "tags").rglob("*") if (git / "refs" / "tags").is_dir() else []:
-        if ref.is_file():
-            tags[str(ref.relative_to(git / "refs" / "tags")).replace("\\", "/")] = ref.read_text().strip()
+    return git
+
+
+def _packed_tags(packed: Path) -> dict[str, str]:
+    """Tags from packed-refs; a peeled line (^sha) replaces the annotated tag's own object."""
+    tags: dict[str, str] = {}
+    if not packed.is_file():
+        return tags
+    last = None
+    for line in packed.read_text().splitlines():
+        if line.startswith("^") and last:
+            tags[last] = line[1:].strip()
+        elif " refs/tags/" in line:
+            sha, ref = line.split(" ", 1)
+            last = ref.removeprefix("refs/tags/")
+            tags[last] = sha
     return tags
+
+
+def _check_rc_tags(ctx: Context, tags: dict[str, str], rcs: list[str], release_name: str, base: str) -> None:
+    """The RC under test is tagged, is the newest RC, and the final tag (once set) points at the last RC."""
+    rec = ctx.rec
+    tag = f"v{release_name}"
+    if tag not in tags and not ctx.image.startswith("sleeperxr/"):
+        rec.manual(f"{ctx.image} is a local build without tag {tag}: test the published RC image for this line")
+        return
+    rec.check(tag in tags, f"tag {tag} of the image under test exists")
+    if rcs and tag in tags:
+        rec.check(rcs[-1] == tag, f"{tag} is the newest release candidate of {base} ({rcs[-1]})")
+    final = f"v{base}"
+    if final in tags:
+        rec.check(tags[final] == tags.get(rcs[-1]), f"{final} points at the commit of {rcs[-1]}")
+    else:
+        _final_not_tagged_yet(rec, tags, rcs, final)
+
+
+def _final_not_tagged_yet(rec, tags: dict[str, str], rcs: list[str], final: str) -> None:
+    last = rcs[-1] if rcs else None
+    rec.manual(f"{final} is not tagged yet: when it is, it must point at {last or 'the last RC'} "
+               f"({tags.get(last, '?')[:10] if last else '?'}); run rc-test again then")
 
 
 def tag_and_commit(ctx: Context) -> None:
@@ -445,21 +503,13 @@ def tag_and_commit(ctx: Context) -> None:
         return
     rcs = sorted((t for t in tags if t.startswith(f"v{base}-rc.")), key=lambda t: int(t.rsplit(".", 1)[1]))
     if "-rc." in release_name:
-        tag = f"v{release_name}"
-        if tag not in tags and not ctx.image.startswith("sleeperxr/"):
-            rec.manual(f"{ctx.image} is a local build without tag {tag}: test the published RC image for this line")
-            return
-        rec.check(tag in tags, f"tag {tag} of the image under test exists")
-        if rcs and tag in tags:
-            rec.check(rcs[-1] == tag, f"{tag} is the newest release candidate of {base} ({rcs[-1]})")
-        final = f"v{base}"
-        if final in tags:
-            rec.check(tags[final] == tags.get(rcs[-1]), f"{final} points at the commit of {rcs[-1]}")
-        else:
-            rec.manual(f"{final} is not tagged yet: when it is, it must point at {rcs[-1] if rcs else 'the last RC'} "
-                       f"({tags.get(rcs[-1], '?')[:10] if rcs else '?'}); run rc-test again then")
+        _check_rc_tags(ctx, tags, rcs, release_name, base)
         return
-    final = f"v{release_name}"
+    _check_final_tag(rec, tags, rcs, f"v{release_name}")
+
+
+def _check_final_tag(rec, tags: dict[str, str], rcs: list[str], final: str) -> None:
+    """A release is tagged, at the commit of its last RC when it had any."""
     rec.check(final in tags, f"tag {final} exists")
     if rcs and final in tags:
         rec.check(tags[final] == tags[rcs[-1]], f"{final} ({tags[final][:10]}) points at the commit of {rcs[-1]} ({tags[rcs[-1]][:10]})")

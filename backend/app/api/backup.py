@@ -200,13 +200,18 @@ def _from_sql_default(sql_default, col_type: str, now_str: str):
     if cleaned.upper() in ("CURRENT_TIMESTAMP", "NOW()"):
         return now_str
     if _is_numeric_type(col_type):
-        if cleaned.upper() in ("TRUE", "FALSE"):
-            return 1 if cleaned.upper() == "TRUE" else 0
-        try:
-            return int(cleaned)
-        except ValueError:
-            pass
+        return _numeric_default(cleaned)
     return cleaned
+
+
+def _numeric_default(cleaned: str):
+    """A numeric column's default: TRUE/FALSE as 1/0, an integer, else the text as written."""
+    if cleaned.upper() in ("TRUE", "FALSE"):
+        return 1 if cleaned.upper() == "TRUE" else 0
+    try:
+        return int(cleaned)
+    except ValueError:
+        return cleaned  # e.g. a REAL default such as 0.5 stays text, as before
 
 
 def _default_for_missing_col(table: str, col: str, info: dict, now_str: str):
@@ -284,21 +289,35 @@ def _validated_rows(table: str, rows: list[dict]) -> tuple[list[dict], int]:
     checks as when they are typed into GravityUI. Rows that do not are left out and reported.
     """
     if table == "app_settings":
-        kept = [row for row in rows if _setting_row_valid(row)]
-        for row in rows:
-            if row not in kept:
-                logger.warning("Backup: setting %r left out, its value does not pass the settings check", row.get("key"))
-        return kept, len(rows) - len(kept)
-    if table == "subnets":
-        kept = []
-        for row in rows:
-            checked = _subnet_row_checked(row)
-            if checked is None:
-                logger.warning("Backup: subnet %r left out, it is not a valid scan subnet", str(row.get("cidr"))[:60])
-            else:
-                kept.append(checked)
-        return kept, len(rows) - len(kept)
-    return rows, 0
+        kept = _valid_setting_rows(rows)
+    elif table == "subnets":
+        kept = _valid_subnet_rows(rows)
+    else:
+        return rows, 0
+    return kept, len(rows) - len(kept)
+
+
+def _valid_setting_rows(rows: list[dict]) -> list[dict]:
+    """The settings rows whose value passes the settings check; the others are logged."""
+    kept = []
+    for row in rows:
+        if _setting_row_valid(row):
+            kept.append(row)
+        else:
+            logger.warning("Backup: setting %r left out, its value does not pass the settings check", row.get("key"))
+    return kept
+
+
+def _valid_subnet_rows(rows: list[dict]) -> list[dict]:
+    """The subnet rows that are valid scan subnets, in their checked form; the others are logged."""
+    kept = []
+    for row in rows:
+        checked = _subnet_row_checked(row)
+        if checked is None:
+            logger.warning("Backup: subnet %r left out, it is not a valid scan subnet", str(row.get("cidr"))[:60])
+        else:
+            kept.append(checked)
+    return kept
 
 
 def _known_columns(row: dict, table_info: dict) -> dict:
@@ -533,20 +552,31 @@ def _import_tables(cursor, data: dict) -> tuple[dict[str, int], dict[str, int], 
         table = _restorable_table(key)
         if table is None:
             continue
-        checked, rejected = _validated_rows(table, rows) if rows else ([], 0)
-        if rejected:
-            invalid[table] = rejected
-        valid_rows = _clean_rows(cursor, table, checked) if checked else []
-        if rows and not valid_rows:
+        valid_rows = _importable_rows(cursor, table, rows, invalid, duplicates)
+        if valid_rows is None:
             continue  # every row was dropped while cleaning: keep the table rather than empty it
-        valid_rows, dropped = _drop_duplicates(table, valid_rows)
-        if dropped:
-            duplicates[table] = dropped
-            logger.warning("Backup: %d duplicate row(s) in %s skipped, the newest of each kept", dropped, table)
-
         _replace_table(cursor, table, valid_rows)
         imported[table] = len(valid_rows)
     return imported, duplicates, invalid
+
+
+def _importable_rows(cursor, table: str, rows: list, invalid: dict[str, int],
+                     duplicates: dict[str, int]) -> list[dict] | None:
+    """The rows of one table to write, counting invalid and duplicate rows.
+
+    None when the backup had rows but cleaning dropped them all: the table is then kept.
+    """
+    checked, rejected = _validated_rows(table, rows) if rows else ([], 0)
+    if rejected:
+        invalid[table] = rejected
+    valid_rows = _clean_rows(cursor, table, checked) if checked else []
+    if rows and not valid_rows:
+        return None
+    valid_rows, dropped = _drop_duplicates(table, valid_rows)
+    if dropped:
+        duplicates[table] = dropped
+        logger.warning("Backup: %d duplicate row(s) in %s skipped, the newest of each kept", dropped, table)
+    return valid_rows
 
 
 def _count_agent_tokens(cursor) -> int:
@@ -607,6 +637,19 @@ class BackupFormatError(ValueError):
     """The payload is not a backup of the shape {table_key: [row, ...]}."""
 
 
+def _is_row_list(rows) -> bool:
+    """Whether a table value is a list of row objects."""
+    return isinstance(rows, list) and all(isinstance(r, dict) for r in rows)
+
+
+def _check_envelope(data) -> None:
+    """The payload must be an object whose ``metadata``, when present, is an object too."""
+    if not isinstance(data, dict):
+        raise BackupFormatError("Invalid backup file: expected a JSON object")
+    if "metadata" in data and not isinstance(data["metadata"], dict):
+        raise BackupFormatError("Invalid backup file: 'metadata' must be an object")
+
+
 def validate_backup_payload(data, *, require_table: bool = False) -> None:
     """Check a backup payload before any table is touched; raises :class:`BackupFormatError`.
 
@@ -616,15 +659,11 @@ def validate_backup_payload(data, *, require_table: bool = False) -> None:
     ``""`` and the like are not (they used to pass as "empty" and wiped the table). A key the backup
     leaves out keeps its table; unknown keys are ignored. ``metadata`` may be missing, else an object.
     """
-    if not isinstance(data, dict):
-        raise BackupFormatError("Invalid backup file: expected a JSON object")
-    if "metadata" in data and not isinstance(data["metadata"], dict):
-        raise BackupFormatError("Invalid backup file: 'metadata' must be an object")
+    _check_envelope(data)
     present = [key for key in data if key in ALLOWED_TABLE_MAP]
-    for key in present:
-        rows = data[key]
-        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
-            raise BackupFormatError(f"Invalid backup file: '{key}' must be a list of rows")
+    bad = next((key for key in present if not _is_row_list(data[key])), None)
+    if bad is not None:
+        raise BackupFormatError(f"Invalid backup file: '{bad}' must be a list of rows")
     if require_table and not present:
         raise BackupFormatError("Invalid backup file: it contains no supported table data")
 

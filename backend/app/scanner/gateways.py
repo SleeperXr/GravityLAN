@@ -50,17 +50,24 @@ def parse_proc_net_route(text: str) -> list[str]:
     """Gateway addresses of the default routes in a /proc/net/route dump."""
     gateways = []
     for line in text.splitlines()[1:]:
-        fields = line.split()
-        if len(fields) < 4 or fields[1] != "00000000":
-            continue
-        try:
-            flags = int(fields[3], 16)
-        except ValueError:
-            continue
-        gateway = _hex_to_ipv4(fields[2])
-        if flags & _RTF_GATEWAY and gateway and gateway != "0.0.0.0" and gateway not in gateways:
+        gateway = _default_route_gateway(line.split())
+        if gateway and gateway not in gateways:
             gateways.append(gateway)
     return gateways
+
+
+def _default_route_gateway(fields: list[str]) -> str | None:
+    """The gateway of a default route line with the gateway flag, else None."""
+    if len(fields) < 4 or fields[1] != "00000000":
+        return None
+    try:
+        flags = int(fields[3], 16)
+    except ValueError:
+        return None
+    gateway = _hex_to_ipv4(fields[2])
+    if not flags & _RTF_GATEWAY or gateway == "0.0.0.0":
+        return None
+    return gateway
 
 
 def detect_default_gateways() -> list[str]:

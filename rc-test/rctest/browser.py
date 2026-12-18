@@ -17,6 +17,31 @@ def available() -> bool:
     return True
 
 
+def _tick_only(page, subnet: str) -> list[str]:
+    """Tick the wizard's network row for ``subnet`` and untick the others; returns the rows' first lines."""
+    rows = page.locator("label").filter(has=page.get_by_role("checkbox"))
+    labels = []
+    for i in range(rows.count()):
+        row = rows.nth(i)
+        text = row.inner_text()
+        labels.append(text.split("\n")[0])
+        box = row.get_by_role("checkbox")
+        if box.is_checked() != (subnet in text):
+            box.click()
+    return labels
+
+
+def _click_through(rec: Recorder, page, names: tuple[str, ...]) -> None:
+    """Open each page by its sidebar link; a missing link is left to check by hand."""
+    for name in names:
+        link = page.get_by_role("link", name=re.compile(rf"^{name}", re.I)).first
+        if link.count() == 0:
+            rec.manual(f"no sidebar link '{name}' found; open it by hand")
+            continue
+        link.click()
+        page.wait_for_load_state("networkidle")
+
+
 def setup_wizard(rec: Recorder, base_url: str, subnet: str, password: str, expect_ips: list[str],
                  shots: Path) -> list[str]:
     """Walk the first-run wizard like a user: networks, first scan, password, dashboard.
@@ -40,15 +65,7 @@ def setup_wizard(rec: Recorder, base_url: str, subnet: str, password: str, expec
             main_button = page.get_by_role("button", name=re.compile(r"^(Start Scan|Skip scan)$"))
             expect(main_button).to_be_enabled(timeout=30_000)
             # Docker may also offer the "ui" network (the order of eth0/eth1 varies): tick the lab only
-            rows = page.locator("label").filter(has=page.get_by_role("checkbox"))
-            labels = []
-            for i in range(rows.count()):
-                row = rows.nth(i)
-                text = row.inner_text()
-                labels.append(text.split("\n")[0])
-                box = row.get_by_role("checkbox")
-                if box.is_checked() != (subnet in text):
-                    box.click()
+            labels = _tick_only(page, subnet)
             rec.check(subnet in labels, f"wizard detects the lab network {subnet}", f"offered: {labels}")
             if subnet not in labels:
                 page.locator("#setup-extra-network").fill(subnet)
@@ -78,13 +95,7 @@ def setup_wizard(rec: Recorder, base_url: str, subnet: str, password: str, expec
             rec.check(len(shown) == len(expect_ips) or "glrc-dev-web" in body,
                       f"overview lists the scanned devices ({len(shown)}/{len(expect_ips)} addresses visible)")
 
-            for name in ("Health", "Topology", "Agents", "Settings"):
-                link = page.get_by_role("link", name=re.compile(rf"^{name}", re.I)).first
-                if link.count() == 0:
-                    rec.manual(f"no sidebar link '{name}' found; open it by hand")
-                    continue
-                link.click()
-                page.wait_for_load_state("networkidle")
+            _click_through(rec, page, ("Health", "Topology", "Agents", "Settings"))
             page.screenshot(path=str(shots / "settings.png"))
             rec.check(not errors, "no script errors while clicking through Health, Topology, Agents, Settings",
                       "; ".join(errors[:3]))

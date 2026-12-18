@@ -32,11 +32,24 @@ export function initialFormData(device: Device): DeviceFormData {
     vendor: device.vendor || '',
     w: device.w || 2,
     h: device.h || 3,
+    ...placementFields(device),
+    ...roleFlags(device),
+  };
+}
+
+/** Where the device sits: its host, its rack and its units there. */
+function placementFields(device: Device): Pick<DeviceFormData, 'virtual_type' | 'parent_id' | 'rack_id' | 'rack_unit' | 'rack_height'> {
+  return {
     virtual_type: device.virtual_type || null,
     parent_id: device.parent_id || null,
     rack_id: device.rack_id || null,
     rack_unit: device.rack_unit || null,
     rack_height: device.rack_height || 1,
+  };
+}
+
+function roleFlags(device: Device): Pick<DeviceFormData, 'is_wlan' | 'is_ap' | 'is_host' | 'alert_offline'> {
+  return {
     is_wlan: device.is_wlan || false,
     is_ap: device.is_ap || false,
     is_host: device.is_host || false,

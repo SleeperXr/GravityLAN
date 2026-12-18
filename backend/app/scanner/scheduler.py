@@ -43,7 +43,7 @@ async def _get_retention_days(db) -> int:
         try:
             return int(value)
         except (TypeError, ValueError):
-            pass
+            logger.warning("Ignoring invalid history_retention_days %r; using the default", value)
     return settings.history_retention_days
 
 async def _get_scan_subnets(db, auto_subnets: list[str]) -> list[str]:
@@ -282,21 +282,26 @@ class ScanScheduler:
                 await asyncio.sleep(10)
                 continue
             try:
-                async with async_session() as db:
-                    connection = await db.get(ProxmoxIntegration, 1)
-                    if connection and connection.enabled:
-                        await proxmox_service.sync_proxmox(db)
-            except asyncio.CancelledError:
-                break
-            except proxmox_service.ProxmoxError as exc:
-                logger.warning("Proxmox sync: %s", exc)
-            except Exception:
-                # No exception text: it could carry the request and with it the API token
-                logger.warning("Proxmox sync failed; retrying in five minutes.")
-            try:
+                await self._proxmox_pass(ProxmoxIntegration, proxmox_service)
                 await asyncio.sleep(PROXMOX_SYNC_SECONDS)
             except asyncio.CancelledError:
                 break
+
+    @staticmethod
+    async def _proxmox_pass(integration_model, proxmox_service) -> None:
+        """One Proxmox sync when the connection is enabled; errors are logged, never raised (except cancellation)."""
+        try:
+            async with async_session() as db:
+                connection = await db.get(integration_model, 1)
+                if connection and connection.enabled:
+                    await proxmox_service.sync_proxmox(db)
+        except asyncio.CancelledError:
+            raise
+        except proxmox_service.ProxmoxError as exc:
+            logger.warning("Proxmox sync: %s", exc)
+        except Exception:
+            # No exception text: it could carry the request and with it the API token
+            logger.warning("Proxmox sync failed; retrying in five minutes.")
 
     async def _outbox_loop(self):
         """Periodically process retries for pending notification outbox items."""

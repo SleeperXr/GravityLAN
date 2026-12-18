@@ -60,45 +60,74 @@ export function planArrange(
   current: OrbitRoles,
   choices: ArrangeChoices,
 ): ArrangePlan {
-  const roles: OrbitRoles = { ...current };
-  for (const [id, kind] of Object.entries(choices.kinds)) {
-    const role = ROLE_OF[kind];
-    if (role) roles[id] = role;
-    else delete roles[id];
-  }
-
-  const kindOf = (id: number) => {
-    const body = bodies.get(id);
-    return body ? effectiveKind(choices.kinds[id], body) : 'client';
-  };
-  const isHub = (id: number) => kindOf(id) === 'star' || isHubKind(kindOf(id));
-  const parentOf = (id: number) => choices.parents[id] ?? bodies.get(id)?.parentId ?? null;
-
+  const view = arrangeView(bodies, choices);
   const removeLinkIds = new Set<number>();
   const promoteLinkIds: number[] = [];
   const createLinks: ArrangePlan['createLinks'] = [];
   for (const [key, parentId] of Object.entries(choices.parents)) {
     const id = Number(key);
     if (!bodies.has(id) || !bodies.has(parentId) || id === parentId) continue;
-    for (const l of links) {
-      if (isBackupLink(l) || (l.source_id !== id && l.target_id !== id)) continue;
-      const other = l.source_id === id ? l.target_id : l.source_id;
-      // A link to a hub that hangs on this device is one of its children: it stays
-      if (other !== parentId && isHub(other) && parentOf(other) !== id) removeLinkIds.add(l.id);
-    }
+    for (const linkId of staleLinkIds(links, id, parentId, view)) removeLinkIds.add(linkId);
     // Any link the pair already shares counts, in either direction: the database holds one link per pair. A backup
     // one becomes the primary link instead of getting a second link next to it.
-    const shared = links.find(
-      (l) => (l.source_id === parentId && l.target_id === id) || (l.source_id === id && l.target_id === parentId),
-    );
-    if (shared && isBackupLink(shared)) promoteLinkIds.push(shared.id);
-    if (!shared) {
-      const wireless = kindOf(parentId) === 'ap' || kindOf(id) === 'ap' || Boolean(bodies.get(id)!.device.is_wlan);
-      const guest = isHostGuestPair(bodies.get(id)!.device, bodies.get(parentId)!.device);
-      createLinks.push({ source_id: parentId, target_id: id, link_type: guest ? VIRTUAL_LINK_TYPE : wireless ? 'WLAN' : '1GbE' });
-    }
+    const shared = links.find((l) => joins(l, id, parentId));
+    if (!shared) createLinks.push({ source_id: parentId, target_id: id, link_type: newLinkType(id, parentId, view) });
+    else if (isBackupLink(shared)) promoteLinkIds.push(shared.id);
   }
-  return { roles, removeLinkIds: [...removeLinkIds], promoteLinkIds, createLinks };
+  return { roles: chosenRoles(current, choices), removeLinkIds: [...removeLinkIds], promoteLinkIds, createLinks };
+}
+
+/** The current roles with the user's picks applied; "auto" drops a stored role. */
+function chosenRoles(current: OrbitRoles, choices: ArrangeChoices): OrbitRoles {
+  const roles: OrbitRoles = { ...current };
+  for (const [id, kind] of Object.entries(choices.kinds)) {
+    const role = ROLE_OF[kind];
+    if (role) roles[id] = role;
+    else delete roles[id];
+  }
+  return roles;
+}
+
+interface ArrangeView {
+  bodies: Map<number, OrbitBody>;
+  kindOf: (id: number) => ArrangeKind;
+  isHub: (id: number) => boolean;
+  parentOf: (id: number) => number | null;
+}
+
+/** How the plan sees each device once the user's choices count. */
+function arrangeView(bodies: Map<number, OrbitBody>, choices: ArrangeChoices): ArrangeView {
+  const kindOf = (id: number): ArrangeKind => {
+    const body = bodies.get(id);
+    return body ? effectiveKind(choices.kinds[id], body) : 'client';
+  };
+  return {
+    bodies,
+    kindOf,
+    isHub: (id) => kindOf(id) === 'star' || isHubKind(kindOf(id)),
+    parentOf: (id) => choices.parents[id] ?? bodies.get(id)?.parentId ?? null,
+  };
+}
+
+const joins = (l: OrbitLink, a: number, b: number) =>
+  (l.source_id === a && l.target_id === b) || (l.source_id === b && l.target_id === a);
+
+/** Primary links from ``id`` to other stars and hubs it hung on; links to its own child hubs stay. */
+function staleLinkIds(links: OrbitLink[], id: number, parentId: number, view: ArrangeView): number[] {
+  // A link to a hub that hangs on this device is one of its children: it stays
+  const leadsAway = (other: number) => other !== parentId && view.isHub(other) && view.parentOf(other) !== id;
+  return links
+    .filter((l) => !isBackupLink(l) && (l.source_id === id || l.target_id === id))
+    .filter((l) => leadsAway(l.source_id === id ? l.target_id : l.source_id))
+    .map((l) => l.id);
+}
+
+/** Virtual for a host and its guest, WLAN when an access point or a WLAN client is involved, else 1GbE. */
+function newLinkType(id: number, parentId: number, view: ArrangeView): string {
+  const device = view.bodies.get(id)!.device;
+  if (isHostGuestPair(device, view.bodies.get(parentId)!.device)) return VIRTUAL_LINK_TYPE;
+  const wireless = view.kindOf(parentId) === 'ap' || view.kindOf(id) === 'ap' || Boolean(device.is_wlan);
+  return wireless ? 'WLAN' : '1GbE';
 }
 
 /** Devices matching a search over name, host name and IP (empty search: all). */

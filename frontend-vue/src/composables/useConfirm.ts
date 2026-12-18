@@ -31,3 +31,22 @@ export function settleConfirm(ok: boolean) {
 export function useConfirm() {
   return { confirm: confirmAction };
 }
+
+/**
+ * Ask before a destructive step, then run it; a failure goes to ``onError``.
+ * Resolves true once the step ran without error.
+ */
+export async function confirmThen(
+  options: ConfirmOptions,
+  run: () => Promise<unknown>,
+  onError: (message: string) => void,
+): Promise<boolean> {
+  if (!(await confirmAction(options))) return false;
+  try {
+    await run();
+    return true;
+  } catch (err) {
+    onError((err as Error).message);
+    return false;
+  }
+}

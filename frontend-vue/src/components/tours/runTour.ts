@@ -55,6 +55,39 @@ interface RunOptions {
   onTurnOff?: () => void;
 }
 
+/** One bubble of the tour. */
+function toDriveStep(id: TourId, step: TourStep, el: HTMLElement, index: number): DriveStep {
+  const text = (key: string) => t(`gv.tours.${id}.${key}`);
+  // An action step goes on with the click it asks for, where one is possible. "Next" stays
+  // in every bubble: the page can change under a running step (a scan starts and disables
+  // its button, a filter empties the list, another subnet has no tiles), and no step may
+  // become a dead end.
+  const action = !!step.action && clickable(el);
+  return {
+    // Looked up again when the step starts: a filter meanwhile may have replaced the element
+    element: () => findTarget(step) ?? el,
+    advanceOn: action ? 'click' : undefined,
+    popover: {
+      // No "Back" on the first bubble
+      showButtons: [...(index > 0 ? (['previous'] as const) : []), 'next', 'close'],
+      title: text(`${step.key}_title`),
+      description: text(`${step.key}_text`),
+      side: step.side,
+      align: 'start',
+      instruction: action ? text(`${step.key}_do`) : undefined,
+    },
+  };
+}
+
+function tourButton(className: string, label: string, onClick: () => void): HTMLButtonElement {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = className;
+  button.textContent = label;
+  button.addEventListener('click', onClick);
+  return button;
+}
+
 /** Start a page tour. Returns false when the page shows none of its elements. */
 export function runTour(id: TourId, options: RunOptions = {}): boolean {
   stopTour();
@@ -62,28 +95,7 @@ export function runTour(id: TourId, options: RunOptions = {}): boolean {
   if (found.length === 0) return false;
 
   const complete = found.length === TOURS[id].steps.length;
-  const text = (key: string) => t(`gv.tours.${id}.${key}`);
-  const steps: DriveStep[] = found.map(({ step, el }, index) => {
-    // An action step goes on with the click it asks for, where one is possible. "Next" stays
-    // in every bubble: the page can change under a running step (a scan starts and disables
-    // its button, a filter empties the list, another subnet has no tiles), and no step may
-    // become a dead end.
-    const action = !!step.action && clickable(el);
-    return {
-      // Looked up again when the step starts: a filter meanwhile may have replaced the element
-      element: () => findTarget(step) ?? el,
-      advanceOn: action ? 'click' : undefined,
-      popover: {
-        // No "Back" on the first bubble
-        showButtons: [...(index > 0 ? (['previous'] as const) : []), 'next', 'close'],
-        title: text(`${step.key}_title`),
-        description: text(`${step.key}_text`),
-        side: step.side,
-        align: 'start',
-        instruction: action ? text(`${step.key}_do`) : undefined,
-      },
-    };
-  });
+  const steps: DriveStep[] = found.map(({ step, el }, index) => toDriveStep(id, step, el, index));
 
   const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
   const instance = driver({
@@ -108,18 +120,9 @@ export function runTour(id: TourId, options: RunOptions = {}): boolean {
     closeBtnLabel: t('gv.tours.skip'),
     onPopoverRender: (popover, { index }) => {
       // Skipping is always one visible click away, not only the small ×
-      const skip = document.createElement('button');
-      skip.type = 'button';
-      skip.className = 'gl-tour-skip';
-      skip.textContent = t('gv.tours.skip');
-      skip.addEventListener('click', () => instance.destroy());
-      popover.footer.prepend(skip);
+      popover.footer.prepend(tourButton('gl-tour-skip', t('gv.tours.skip'), () => instance.destroy()));
       if (index === 0 && options.auto) {
-        const off = document.createElement('button');
-        off.type = 'button';
-        off.className = 'gl-tour-off';
-        off.textContent = t('gv.tours.turn_off');
-        off.addEventListener('click', () => {
+        const off = tourButton('gl-tour-off', t('gv.tours.turn_off'), () => {
           options.onTurnOff?.();
           instance.destroy();
         });

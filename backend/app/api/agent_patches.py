@@ -104,6 +104,42 @@ async def _persist_captured_host_key(
         await db.commit()
 
 
+def _require_browser_session(http_request: Request, what: str) -> None:
+    """Saved SSH logins are only for a logged-in browser session, never for an API token."""
+    if not has_browser_session(http_request):
+        raise HTTPException(
+            status_code=403,
+            detail=f"Saved SSH {what} can only be used from a logged-in browser session.",
+        )
+
+
+async def _saved_connection_login(db: AsyncSession, profile_id: int, device: Device):
+    """The stored login of a saved SSH connection for the device (HTTP error when it cannot be used)."""
+    try:
+        login = await resolve_key_profile(db, profile_id, device)
+    except StoredLoginError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    await db.commit()
+    return login
+
+
+async def _stored_key(db: AsyncSession, key_id: int, passphrase: str | None) -> tuple[str | None, str | None]:
+    """(private key, passphrase) of a saved SSH key (HTTP error when it cannot be used)."""
+    try:
+        key = await resolve_stored_key(db, key_id, passphrase)
+    except StoredLoginError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    await db.commit()
+    return key
+
+
+async def _pinned_known_host(db: AsyncSession, host_ip: str, ssh_port: int) -> PinnedHostKey | None:
+    """The host key the user confirmed for this address and port, if any."""
+    stmt = select(SshKnownHost).where(SshKnownHost.host == host_ip, SshKnownHost.port == ssh_port)
+    known = (await db.execute(stmt)).scalar_one_or_none()
+    return PinnedHostKey(key_type=known.key_type, fingerprint=known.fingerprint) if known else None
+
+
 async def _resolve_patch_credentials(
     db: AsyncSession,
     device: Device,
@@ -114,46 +150,20 @@ async def _resolve_patch_credentials(
     runner_pwd = runner_password(request)
 
     if request.profile_id is not None:
-        if not has_browser_session(http_request):
-            raise HTTPException(
-                status_code=403,
-                detail="Saved SSH connections can only be used from a logged-in browser session.",
-            )
-        try:
-            login = await resolve_key_profile(db, request.profile_id, device)
-        except StoredLoginError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-        await db.commit()
+        _require_browser_session(http_request, "connections")
+        login = await _saved_connection_login(db, request.profile_id, device)
         return login.host, login.port, login.username, runner_pwd, login.private_key, login.passphrase, login.pinned
 
     if not request.ssh_user:
         raise HTTPException(status_code=400, detail="Enter an SSH user or choose a saved connection.")
-    host_ip = device.ip
-    ssh_port = request.ssh_port
-    ssh_user = request.ssh_user
-    ssh_password = runner_pwd
     ssh_key = request.ssh_key
     ssh_passphrase = request.key_passphrase
-
     if request.key_id is not None:
-        if not has_browser_session(http_request):
-            raise HTTPException(
-                status_code=403,
-                detail="Saved SSH keys can only be used from a logged-in browser session.",
-            )
-        try:
-            ssh_key, ssh_passphrase = await resolve_stored_key(
-                db, request.key_id, request.key_passphrase
-            )
-        except StoredLoginError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-        await db.commit()
+        _require_browser_session(http_request, "keys")
+        ssh_key, ssh_passphrase = await _stored_key(db, request.key_id, request.key_passphrase)
 
-    stmt = select(SshKnownHost).where(SshKnownHost.host == host_ip, SshKnownHost.port == ssh_port)
-    known = (await db.execute(stmt)).scalar_one_or_none()
-    pinned = PinnedHostKey(key_type=known.key_type, fingerprint=known.fingerprint) if known else None
-
-    return host_ip, ssh_port, ssh_user, ssh_password, ssh_key, ssh_passphrase, pinned
+    pinned = await _pinned_known_host(db, device.ip, request.ssh_port)
+    return device.ip, request.ssh_port, request.ssh_user, runner_pwd, ssh_key, ssh_passphrase, pinned
 
 
 def _ssh_kwargs_for(fn: Any, base: dict[str, Any], **optional: Any) -> dict[str, Any]:
@@ -328,18 +338,25 @@ async def _consume_patch_session(websocket: WebSocket, device_id: int) -> dict |
     if time.time() - session_data["created_at"] > PATCH_TOKEN_TTL_SECONDS:
         _temp_patch_tokens.pop(patch_token, None)
         return None
+    if not _patch_token_fits(session_data, websocket, device_id):
+        return None
+    return _temp_patch_tokens.pop(patch_token, None)
+
+
+def _patch_token_fits(session_data: dict, websocket: WebSocket, device_id: int) -> bool:
+    """Whether a patch token names this device and comes from this browser session and address."""
     session_ok = hmac.compare_digest(
         session_data.get("session") or "", _session_digest(websocket.cookies.get("gravitylan_token"))
     )
     client_ok = session_data.get("client") == _client_host(websocket)
-    if session_data["device_id"] != device_id or not session_ok or not client_ok:
-        logger.warning(
-            "Patch WebSocket for device %s refused: token issued for device %s%s%s",
-            device_id, session_data["device_id"],
-            "" if session_ok else ", another browser session", "" if client_ok else ", another address",
-        )
-        return None
-    return _temp_patch_tokens.pop(patch_token, None)
+    if session_data["device_id"] == device_id and session_ok and client_ok:
+        return True
+    logger.warning(
+        "Patch WebSocket for device %s refused: token issued for device %s%s%s",
+        device_id, session_data["device_id"],
+        "" if session_ok else ", another browser session", "" if client_ok else ", another address",
+    )
+    return False
 
 
 def _build_update_command(pkg_manager: str, mode: str) -> str | None:

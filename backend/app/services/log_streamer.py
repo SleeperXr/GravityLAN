@@ -40,6 +40,14 @@ class UtcIsoFormatter(SafeCorrelationIdFormatter):
 INITIAL_LINES = 200
 
 
+def _running_loop() -> asyncio.AbstractEventLoop | None:
+    """The running event loop, or None outside one (a log record from a plain thread)."""
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
 class LogStreamerHandler(logging.Handler):
     """
     Custom logging handler that buffers log records and
@@ -76,10 +84,7 @@ class LogStreamerHandler(logging.Handler):
     def _get_loop(self):
         """Cache the running event loop (or None when none is active)."""
         if self._loop is None:
-            try:
-                self._loop = asyncio.get_running_loop()
-            except RuntimeError:
-                pass
+            self._loop = _running_loop()
         return self._loop
 
     async def _broadcast(self, msg: str):
@@ -99,11 +104,7 @@ class LogStreamerHandler(logging.Handler):
 
     def subscribe(self, websocket: WebSocket):
         self.subscribers.add(websocket)
-        if self._loop is None:
-            try:
-                self._loop = asyncio.get_running_loop()
-            except RuntimeError:
-                pass
+        self._get_loop()
 
     def unsubscribe(self, websocket: WebSocket):
         if websocket in self.subscribers:

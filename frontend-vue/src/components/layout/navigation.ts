@@ -28,6 +28,11 @@ export const NAV_ITEMS: NavItem[] = [
 export const lineVar = (item: Pick<NavItem, 'line'>) => `var(--line-${item.line})`;
 /** The line colour as icon/text ink: pulled a quarter towards the text colour, so light lines stay readable */
 export const lineInk = (item: Pick<NavItem, 'line'>) => `color-mix(in oklab, ${lineVar(item)} 75%, var(--gl-fg))`;
+/** A page's line sign: filled in the line colour on the current page, else a tint with line-coloured ink */
+export const lineSignStyle = (item: Pick<NavItem, 'line'>, current: boolean) =>
+  current
+    ? { background: lineVar(item), color: '#0c0f14' }
+    : { background: `color-mix(in oklab, ${lineVar(item)} 16%, transparent)`, color: lineInk(item) };
 
 /** Phone tab bar: four destinations plus "More"; the rest opens in the menu sheet. */
 export const TAB_IDS = ['dashboard', 'health', 'network', 'agents'] as const;

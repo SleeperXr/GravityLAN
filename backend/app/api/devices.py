@@ -404,32 +404,22 @@ async def set_device_mac(
     ``apply_to_shared`` keeps its legacy dynamic lookup for direct API callers.
     """
     if req.targets is not None:
-        if not any(t.id == device_id for t in req.targets):
-            raise HTTPException(status_code=422, detail="URL device_id must be included in targets")
-        try:
-            changed, skipped = await mac_observations.adopt_confirmed_targets(
-                db, req.mac, [(t.id, t.ip, t.documented_mac) for t in req.targets],
-            )
-            await db.commit()
-        except mac_observations.MacChangeError as exc:
-            await db.rollback()
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        except Exception:
-            await db.rollback()
-            raise
-        for dev in changed:
-            await audit(request, "device.mac_changed", device_id=dev.id, target=device_label(dev),
-                        detail=f"{dev.mac} (adopted)")
-        if changed:
-            _invalidate_device_caches()
-        return MacChangeResult(changed_device_ids=[d.id for d in changed], skipped_device_ids=skipped)
+        return await _adopt_mac_for_targets(device_id, req, request, db)
 
     device = await _device_or_404(db, device_id)
     adopted = await mac_observations.has_open_observation(db, device, req.mac)
+    changed = await _commit_mac_change(db, mac_observations.set_device_mac(
+        db, device, req.mac, adopted=adopted, apply_to_shared=req.apply_to_shared,
+    ))
+    await _audit_mac_changes(request, changed, "adopted" if adopted else "manual")
+    _invalidate_device_caches()
+    return MacChangeResult(changed_device_ids=[d.id for d in changed])
+
+
+async def _commit_mac_change(db: AsyncSession, change):
+    """Await a MAC change and commit it; any error rolls back, a MacChangeError becomes HTTP 422."""
     try:
-        changed = await mac_observations.set_device_mac(
-            db, device, req.mac, adopted=adopted, apply_to_shared=req.apply_to_shared,
-        )
+        result = await change
         await db.commit()
     except mac_observations.MacChangeError as exc:
         await db.rollback()
@@ -437,11 +427,28 @@ async def set_device_mac(
     except Exception:
         await db.rollback()
         raise
+    return result
+
+
+async def _audit_mac_changes(request: Request, changed: list, how: str) -> None:
     for dev in changed:
         await audit(request, "device.mac_changed", device_id=dev.id, target=device_label(dev),
-                    detail=f"{dev.mac} ({'adopted' if adopted else 'manual'})")
-    _invalidate_device_caches()
-    return MacChangeResult(changed_device_ids=[d.id for d in changed])
+                    detail=f"{dev.mac} ({how})")
+
+
+async def _adopt_mac_for_targets(
+    device_id: int, req: MacChangeRequest, request: Request, db: AsyncSession,
+) -> MacChangeResult:
+    """Adopt the MAC for the confirmed target snapshots only (see set_device_mac)."""
+    if not any(t.id == device_id for t in req.targets):
+        raise HTTPException(status_code=422, detail="URL device_id must be included in targets")
+    changed, skipped = await _commit_mac_change(db, mac_observations.adopt_confirmed_targets(
+        db, req.mac, [(t.id, t.ip, t.documented_mac) for t in req.targets],
+    ))
+    await _audit_mac_changes(request, changed, "adopted")
+    if changed:
+        _invalidate_device_caches()
+    return MacChangeResult(changed_device_ids=[d.id for d in changed], skipped_device_ids=skipped)
 
 
 @router.post("/{device_id}/mac-observations/dismiss", status_code=204, dependencies=[policy(scope="devices:write")])

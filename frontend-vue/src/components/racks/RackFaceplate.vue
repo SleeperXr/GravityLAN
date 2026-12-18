@@ -49,10 +49,17 @@ const inner = computed(() => Math.max(6, props.height - 8));
  */
 /** "4 ports at the rear" only where it fits next to the name; the name always comes first */
 const otherSideHint = computed(() => props.otherSidePorts > 0 && !props.layout.jacks.length && room.value > 90);
+/** Storage boxes stack up to three rows of bays, servers two from 2U on */
+function bayRows(storage: boolean, height: number): number {
+  if (storage) return Math.min(3, Math.max(1, height));
+  return height >= 2 ? 2 : 1;
+}
 const bays = computed(() => {
-  if (props.side !== 'front' || (props.entry.face !== 'server' && props.entry.face !== 'storage')) return null;
-  const rows = props.entry.face === 'storage' ? Math.min(3, Math.max(1, props.entry.height)) : props.entry.height >= 2 ? 2 : 1;
-  const perRow = Math.min(props.entry.face === 'storage' ? 4 : 3, Math.floor((room.value + 10 - (otherSideHint.value ? 96 : 0)) / 30));
+  const face = props.entry.face;
+  if (props.side !== 'front' || (face !== 'server' && face !== 'storage')) return null;
+  const storage = face === 'storage';
+  const rows = bayRows(storage, props.entry.height);
+  const perRow = Math.min(storage ? 4 : 3, Math.floor((room.value + 10 - (otherSideHint.value ? 96 : 0)) / 30));
   return perRow > 0 ? { rows, perRow, h: Math.max(3, (inner.value - (rows - 1) * 2) / rows) } : null;
 });
 /** Rear without ports: power supplies, and fans on a server */

@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { Menu } from 'lucide-vue-next';
-import { NAV_ITEMS, TAB_IDS, lineInk, lineVar } from './navigation';
+import { NAV_ITEMS, TAB_IDS, lineInk, lineSignStyle, lineVar } from './navigation';
 import NavPreferences from './NavPreferences.vue';
 import Dialog from '@/components/ui/Dialog.vue';
 import { t } from '@/i18n';
@@ -62,11 +62,7 @@ watch(() => route.fullPath, () => (menuOpen.value = false));
       >
         <span
           class="grid size-7 shrink-0 place-items-center rounded-[7px]"
-          :style="
-            activeId === item.id
-              ? { background: lineVar(item), color: '#0c0f14' }
-              : { background: `color-mix(in oklab, ${lineVar(item)} 16%, transparent)`, color: lineInk(item) }
-          "
+          :style="lineSignStyle(item, activeId === item.id)"
           aria-hidden="true"
         >
           <component :is="item.icon" class="size-4" />

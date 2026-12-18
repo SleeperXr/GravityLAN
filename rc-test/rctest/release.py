@@ -53,6 +53,25 @@ def load_next(released: str):
     return importlib.import_module(f"rctest.releases.{later[0]}") if later else None
 
 
+def _run_change(ctx: Context, rec: Recorder, change: Change, title: str) -> Item:
+    """Run a change's lab check; the item goes to the change list, not the recorder's checklist."""
+    with rec.item("change", title) as item:
+        change.run(ctx)
+    rec.items.remove(item)
+    return item
+
+
+def _unrun_change(change: Change | None, title: str) -> Item:
+    """An entry without a lab run: covered elsewhere (n/a), or to try by hand."""
+    item = Item("change", title)
+    if change and change.covered:
+        item.steps.append(Step(SKIP, f"no lab run needed: {change.covered}"))
+    else:
+        item.steps.append(Step(MANUAL, change.by_hand if change and change.by_hand else "try it once by hand"))
+    print(f"\n▶ {title}\n    {item.result.upper():6} {item.steps[0].text}", flush=True)
+    return item
+
+
 def run_changes(ctx: Context, entries: list[Entry], module) -> list[Item]:
     rec: Recorder = ctx.rec
     changes: list[Change] = list(getattr(module, "CHANGES", [])) if module else []
@@ -61,17 +80,9 @@ def run_changes(ctx: Context, entries: list[Entry], module) -> list[Item]:
         change = next((c for c in changes if c.matches(entry)), None)
         title = f"{entry.section}: {entry.short.rstrip(':')}"
         if change and change.run:
-            with rec.item("change", title) as item:
-                change.run(ctx)
-            rec.items.remove(item)
+            items.append(_run_change(ctx, rec, change, title))
         else:
-            item = Item("change", title)
-            if change and change.covered:
-                item.steps.append(Step(SKIP, f"no lab run needed: {change.covered}"))
-            else:
-                item.steps.append(Step(MANUAL, change.by_hand if change and change.by_hand else "try it once by hand"))
-            print(f"\n▶ {title}\n    {item.result.upper():6} {item.steps[0].text}", flush=True)
-        items.append(item)
+            items.append(_unrun_change(change, title))
     unused = [c.match for c in changes if not any(c.matches(e) for e in entries)]
     if unused:
         print(f"\n(release checks without a CHANGELOG entry: {unused})", flush=True)

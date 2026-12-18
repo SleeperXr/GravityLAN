@@ -92,13 +92,17 @@ def match_agent_token(stored: str | None, presented: str | None, last_seen: date
         return stored if _equal(HASH_PREFIX + digest, stored) else None
 
     if _looks_like_digest(stored):
-        if _equal(digest, stored):
-            return HASH_PREFIX + stored
-        if last_seen is None and _equal(presented, stored):
-            return HASH_PREFIX + digest
-        return None
-
+        return _match_bare_digest(stored, presented, digest, last_seen)
     return HASH_PREFIX + digest if _equal(presented, stored) else None
+
+
+def _match_bare_digest(stored: str, presented: str, digest: str, last_seen: datetime | None) -> str | None:
+    """A stored value that looks like an untagged digest: usually one, or a never used legacy plaintext token."""
+    if _equal(digest, stored):
+        return HASH_PREFIX + stored
+    if last_seen is None and _equal(presented, stored):
+        return HASH_PREFIX + digest
+    return None
 
 
 async def verify_agent_token(session: AsyncSession, token_obj: AgentToken, presented: str) -> bool:

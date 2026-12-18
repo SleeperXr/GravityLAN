@@ -90,19 +90,23 @@ class CertificatePin:
             )
 
 
-def networks_from_detail(detail: dict[str, Any]) -> list[RouterNetwork]:
-    """The networks (gateway address + prefix) one UniFi network detail describes."""
-    ipv4 = detail.get("ipv4Configuration") or {}
-    name = (detail.get("name") or "").strip() or None
-    vlan = detail.get("vlanId")
-    vlan_id = vlan if isinstance(vlan, int) and 1 <= vlan <= 4094 else None
+def _subnet_entries(ipv4: dict[str, Any]) -> list[str]:
+    """The "address/prefix" entries of a network's IPv4 configuration: the main one, then the additional ones."""
     entries = []
     host, prefix = ipv4.get("hostIpAddress"), ipv4.get("prefixLength")
     if host and isinstance(prefix, int):
         entries.append(f"{host}/{prefix}")
     entries.extend(s for s in ipv4.get("additionalHostIpSubnets") or [] if isinstance(s, str))
+    return entries
+
+
+def networks_from_detail(detail: dict[str, Any]) -> list[RouterNetwork]:
+    """The networks (gateway address + prefix) one UniFi network detail describes."""
+    name = (detail.get("name") or "").strip() or None
+    vlan = detail.get("vlanId")
+    vlan_id = vlan if isinstance(vlan, int) and 1 <= vlan <= 4094 else None
     networks = []
-    for entry in entries:
+    for entry in _subnet_entries(detail.get("ipv4Configuration") or {}):
         try:
             iface = ipaddress.IPv4Interface(entry.strip())
         except ValueError:
@@ -114,16 +118,21 @@ def networks_from_detail(detail: dict[str, Any]) -> list[RouterNetwork]:
     return networks
 
 
+def _named_site(sites: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
+    """The site whose id, internal reference or name is ``wanted`` (case ignored)."""
+    key = wanted.lower()
+    for site in sites:
+        if key in {str(site.get(f) or "").lower() for f in ("id", "internalReference", "name")}:
+            return site
+    raise RouterImportError(f"Site '{wanted}' not found. Sites: {_site_names(sites)}.", 400)
+
+
 def pick_site(sites: list[dict[str, Any]], wanted: str | None) -> dict[str, Any]:
     """The site to import from: the one named in ``wanted``, the only one, or 'default'."""
     if not sites:
         raise RouterImportError("The console reports no UniFi Network site.", 502)
     if wanted and wanted.strip():
-        key = wanted.strip().lower()
-        for site in sites:
-            if key in {str(site.get(f) or "").lower() for f in ("id", "internalReference", "name")}:
-                return site
-        raise RouterImportError(f"Site '{wanted.strip()}' not found. Sites: {_site_names(sites)}.", 400)
+        return _named_site(sites, wanted.strip())
     if len(sites) == 1:
         return sites[0]
     for site in sites:

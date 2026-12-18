@@ -34,10 +34,9 @@ function openAdopt(group: MacConflictGroup) {
 async function dismissGroup(group: MacConflictGroup) {
   const key = macConflictGroupKey(group);
   if (dismissingKey.value) return;
-  const multi = hasSharedDevices(group);
   const ok = await confirm({
     title: t('gv.mac_conflicts.dismiss_title'),
-    message: multi
+    message: hasSharedDevices(group)
       ? t('gv.mac_conflicts.dismiss_group_message', { mac: group.observed_mac, count: group.devices.length })
       : t('gv.mac_conflicts.dismiss_message', { mac: group.observed_mac }),
     confirmLabel: t('gv.mac_conflicts.dismiss_confirm'),
@@ -45,51 +44,54 @@ async function dismissGroup(group: MacConflictGroup) {
   if (!ok) return;
   dismissingKey.value = key;
   const targets = group.devices.map((d) => ({ ...d }));
-  let confirmed = 0;
-  let failed = 0;
-  let lastError: Error | null = null;
-  let authError: Error | null = null;
   try {
-    for (const dev of targets) {
-      try {
-        await api.dismissMacObservation(dev.id, group.observed_mac);
-        confirmed += 1;
-      } catch (err) {
-        const error = err as Error;
-        const status = err instanceof ApiError ? err.status : (err as { status?: number })?.status;
-        if (status === 401 || status === 403) {
-          // Session expired / auth failure: stop immediately instead of firing remaining requests
-          authError = error;
-          failed += targets.length - confirmed - failed;
-          break;
-        }
-        failed += 1;
-        lastError = error;
-      }
-    }
-
-    if (authError) {
-      const msg =
-        confirmed > 0
-          ? t('gv.mac_conflicts.dismiss_partial', { confirmed, total: targets.length, failed })
-          : authError.message;
-      showToast('error', t('common.error'), msg);
-    } else if (failed === 0) {
-      showToast('success', t('gv.mac_conflicts.dismiss_title'), t('gv.mac_conflicts.dismiss_success'));
-    } else if (confirmed > 0) {
-      showToast(
-        'info',
-        t('gv.mac_conflicts.dismiss_title'),
-        t('gv.mac_conflicts.dismiss_partial', { confirmed, total: targets.length, failed }),
-      );
-    } else {
-      showToast('error', t('common.error'), lastError?.message ?? t('gv.mac_conflicts.dismiss_failed'));
-    }
+    reportDismiss(await dismissAll(targets.map((d) => d.id), group.observed_mac), targets.length);
   } finally {
     dismissingKey.value = null;
     // Always refresh backend state once a dismiss run started (full success, partial or failure)
     emit('resolved');
   }
+}
+
+interface DismissTally {
+  confirmed: number;
+  failed: number;
+  lastError: Error | null;
+  authError: Error | null;
+}
+
+function isAuthFailure(err: unknown): boolean {
+  const status = err instanceof ApiError ? err.status : (err as { status?: number })?.status;
+  return status === 401 || status === 403;
+}
+
+/** Dismiss the MAC on each device in turn; an auth failure stops the run and counts the rest as failed. */
+async function dismissAll(deviceIds: number[], mac: string): Promise<DismissTally> {
+  const tally: DismissTally = { confirmed: 0, failed: 0, lastError: null, authError: null };
+  for (const id of deviceIds) {
+    try {
+      await api.dismissMacObservation(id, mac);
+      tally.confirmed += 1;
+    } catch (err) {
+      if (isAuthFailure(err)) {
+        // Session expired / auth failure: stop immediately instead of firing remaining requests
+        tally.authError = err as Error;
+        tally.failed = deviceIds.length - tally.confirmed;
+        break;
+      }
+      tally.failed += 1;
+      tally.lastError = err as Error;
+    }
+  }
+  return tally;
+}
+
+function reportDismiss({ confirmed, failed, lastError, authError }: DismissTally, total: number) {
+  const partial = () => t('gv.mac_conflicts.dismiss_partial', { confirmed, total, failed });
+  if (authError) showToast('error', t('common.error'), confirmed > 0 ? partial() : authError.message);
+  else if (failed === 0) showToast('success', t('gv.mac_conflicts.dismiss_title'), t('gv.mac_conflicts.dismiss_success'));
+  else if (confirmed > 0) showToast('info', t('gv.mac_conflicts.dismiss_title'), partial());
+  else showToast('error', t('common.error'), lastError?.message ?? t('gv.mac_conflicts.dismiss_failed'));
 }
 </script>
 

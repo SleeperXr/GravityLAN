@@ -89,14 +89,20 @@ async def _health_hour_rows(db: AsyncSession, start: datetime, end: datetime) ->
     if not rows:
         return []
 
-    # Jitter: mean absolute difference of consecutive latencies, kept as sum + count
+    jitter = await _jitter_by_device(db, in_range)
+    return [_health_rollup(row, start, jitter.get(row[0], (0.0, 0))) for row in rows]
+
+
+async def _jitter_by_device(db: AsyncSession, in_range: tuple) -> dict[int, tuple[float, int]]:
+    """Jitter: mean absolute difference of consecutive latencies, kept as sum + count per device."""
+    s = DeviceHealthSample
     prev = func.lag(s.latency_ms).over(partition_by=s.device_id, order_by=(s.timestamp, s.id))
     diffs = (
         select(s.device_id.label("device_id"), (s.latency_ms - prev).label("diff"))
         .where(*in_range, s.latency_ms.isnot(None))
         .subquery()
     )
-    jitter = {
+    return {
         r[0]: (float(r[1] or 0.0), int(r[2] or 0))
         for r in (await db.execute(
             select(diffs.c.device_id, func.sum(func.abs(diffs.c.diff)), func.count(diffs.c.diff))
@@ -104,25 +110,26 @@ async def _health_hour_rows(db: AsyncSession, start: datetime, end: datetime) ->
         )).all()
     }
 
-    result = []
-    for device_id, samples, online, lat_count, lat_min, lat_avg, lat_max, ports_up_avg, ports_total in rows:
-        jitter_sum, jitter_count = jitter.get(device_id, (0.0, 0))
-        result.append(DeviceHealthRollup(
-            device_id=device_id,
-            resolution=HOUR,
-            bucket_start=start,
-            samples=int(samples or 0),
-            online=int(online or 0),
-            latency_count=int(lat_count or 0),
-            latency_min=lat_min,
-            latency_avg=float(lat_avg) if lat_avg is not None else None,
-            latency_max=lat_max,
-            jitter_sum=jitter_sum,
-            jitter_count=jitter_count,
-            ports_up_avg=float(ports_up_avg or 0.0),
-            ports_total=int(ports_total or 0),
-        ))
-    return result
+
+def _health_rollup(row, start: datetime, jitter: tuple[float, int]) -> DeviceHealthRollup:
+    """One hourly health rollup from a device's aggregate row."""
+    device_id, samples, online, lat_count, lat_min, lat_avg, lat_max, ports_up_avg, ports_total = row
+    jitter_sum, jitter_count = jitter
+    return DeviceHealthRollup(
+        device_id=device_id,
+        resolution=HOUR,
+        bucket_start=start,
+        samples=int(samples or 0),
+        online=int(online or 0),
+        latency_count=int(lat_count or 0),
+        latency_min=lat_min,
+        latency_avg=float(lat_avg) if lat_avg is not None else None,
+        latency_max=lat_max,
+        jitter_sum=jitter_sum,
+        jitter_count=jitter_count,
+        ports_up_avg=float(ports_up_avg or 0.0),
+        ports_total=int(ports_total or 0),
+    )
 
 
 def _net_totals(net_json: str | None) -> tuple[float, float] | None:
@@ -172,23 +179,43 @@ def _metrics_rollup_from_rows(device_id: int, start: datetime, rows: list) -> De
         resolution=HOUR,
         bucket_start=start,
         samples=n,
-        cpu_avg=sum(r.cpu_percent or 0.0 for r in rows) / n,
-        cpu_max=max(r.cpu_percent or 0.0 for r in rows),
-        ram_percent_avg=sum(r.ram_percent or 0.0 for r in rows) / n,
-        ram_percent_max=max(r.ram_percent or 0.0 for r in rows),
+        cpu_avg=_mean_of(rows, "cpu_percent"),
+        cpu_max=_max_of(rows, "cpu_percent"),
+        ram_percent_avg=_mean_of(rows, "ram_percent"),
+        ram_percent_max=_max_of(rows, "ram_percent"),
         ram_used_mb_avg=sum(r.ram_used_mb or 0 for r in rows) / n,
         ram_total_mb=max(r.ram_total_mb or 0 for r in rows),
         temp_count=len(temps),
         temp_avg=sum(temps) / len(temps) if temps else None,
         temp_max=max(temps) if temps else None,
         disk_percent_max=_max_or_none(_disk_max_percent(r.disk_json) for r in rows),
-        net_rx_avg=sum(t[0] for t in nets) / len(nets) if nets else 0.0,
-        net_rx_max=max((t[0] for t in nets), default=0.0),
-        net_tx_avg=sum(t[1] for t in nets) / len(nets) if nets else 0.0,
-        net_tx_max=max((t[1] for t in nets), default=0.0),
-        disk_json=next((r.disk_json for r in reversed(rows) if r.disk_json), None),
-        net_json=next((r.net_json for r in reversed(rows) if r.net_json), None),
+        **_net_fields(nets),
+        disk_json=_newest_json(rows, "disk_json"),
+        net_json=_newest_json(rows, "net_json"),
     )
+
+
+def _mean_of(rows: list, attr: str) -> float:
+    """Mean of a percentage column, a missing value counting as 0."""
+    return sum(getattr(r, attr) or 0.0 for r in rows) / len(rows)
+
+
+def _max_of(rows: list, attr: str) -> float:
+    return max(getattr(r, attr) or 0.0 for r in rows)
+
+
+def _net_fields(nets: list[tuple[float, float]]) -> dict[str, float]:
+    """Average and peak receive/transmit rates (0.0 without network data)."""
+    if not nets:
+        return {"net_rx_avg": 0.0, "net_rx_max": 0.0, "net_tx_avg": 0.0, "net_tx_max": 0.0}
+    rx = [t[0] for t in nets]
+    tx = [t[1] for t in nets]
+    return {"net_rx_avg": sum(rx) / len(rx), "net_rx_max": max(rx), "net_tx_avg": sum(tx) / len(tx), "net_tx_max": max(tx)}
+
+
+def _newest_json(rows: list, attr: str):
+    """The newest non-empty JSON snapshot of ``attr`` among the rows (ordered by time), or None."""
+    return next((getattr(r, attr) for r in reversed(rows) if getattr(r, attr)), None)
 
 
 async def _metrics_hour_rows(db: AsyncSession, start: datetime, end: datetime) -> list[DeviceMetricsRollup]:

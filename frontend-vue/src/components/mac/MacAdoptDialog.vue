@@ -61,27 +61,25 @@ watch(
   { immediate: true },
 );
 
+/** Toast the outcome; any changed device counts as adopted. */
+function reportAdopt(changedIds: number[], skipped: number) {
+  const changed = changedIds.length;
+  if (changed === 0) {
+    showToast('info', t('gv.mac_conflicts.adopt_confirm'), t('gv.mac_conflicts.adopt_none'));
+    return;
+  }
+  if (skipped === 0) showToast('success', t('gv.mac_conflicts.adopt_confirm'), t('gv.mac_conflicts.adopt_success', { count: changed }));
+  else showToast('info', t('gv.mac_conflicts.adopt_confirm'), t('gv.mac_conflicts.adopt_partial', { changed, skipped }));
+  emit('adopted', changedIds);
+}
+
 async function submit() {
   if (!snapshotGroup.value || !targetDevice.value || submitting.value) return;
   submitting.value = true;
   try {
     const payload = buildAdoptPayload(snapshotGroup.value, scope.value === 'all', targetDevice.value);
     const result = await api.setDeviceMac(targetDevice.value.id, payload);
-    const changed = result.changed_device_ids.length;
-    const skipped = result.skipped_device_ids?.length ?? 0;
-    if (changed > 0 && skipped === 0) {
-      showToast('success', t('gv.mac_conflicts.adopt_confirm'), t('gv.mac_conflicts.adopt_success', { count: changed }));
-      emit('adopted', result.changed_device_ids);
-    } else if (changed > 0 && skipped > 0) {
-      showToast(
-        'info',
-        t('gv.mac_conflicts.adopt_confirm'),
-        t('gv.mac_conflicts.adopt_partial', { changed, skipped }),
-      );
-      emit('adopted', result.changed_device_ids);
-    } else {
-      showToast('info', t('gv.mac_conflicts.adopt_confirm'), t('gv.mac_conflicts.adopt_none'));
-    }
+    reportAdopt(result.changed_device_ids, result.skipped_device_ids?.length ?? 0);
     open.value = false;
   } catch (err) {
     showToast('error', t('notifications.save_failed'), (err as Error).message);

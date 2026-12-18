@@ -85,6 +85,28 @@ async def _get_active_agent_probes(db: AsyncSession) -> list[tuple[ipaddress.IPv
         return []
 
 
+def _parse_network(cidr: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    """The subnet's network, or None for a CIDR that does not parse (it is then neither direct nor probed)."""
+    try:
+        return ipaddress.ip_network(cidr, strict=False)
+    except ValueError:
+        return None
+
+
+def _local_interface_for(s_net, parsed_locals) -> str | None:
+    """The name of the local interface attached to the subnet (L2 direct), or None."""
+    if s_net is None:
+        return None
+    return next((name for l_net, name in parsed_locals if s_net.overlaps(l_net)), None)
+
+
+def _probe_for(s_net, probes) -> tuple[str, str] | None:
+    """(name, IP) of the first agent probe whose own address lies in the subnet, or None."""
+    if s_net is None:
+        return None
+    return next(((p_name, p_ip_str) for p_addr, p_name, p_ip_str in probes if p_addr in s_net), None)
+
+
 def _enrich_subnet(
     subnet: Subnet,
     parsed_locals: list[tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, str]],
@@ -92,29 +114,11 @@ def _enrich_subnet(
     detected_gateways: list[str] | None = None,
 ) -> SubnetResponse:
     """Enrich Subnet model with L2 direct attachment, probe status, and interface name."""
-    is_direct = False
-    ifname = None
-    s_net = None
-    try:
-        s_net = ipaddress.ip_network(subnet.cidr, strict=False)
-        for l_net, name in parsed_locals:
-            if s_net.overlaps(l_net):
-                is_direct = True
-                ifname = name
-                break
-    except ValueError:
-        pass
-
-    is_probe = False
-    probe_name = None
-    probe_ip = None
-    if not is_direct and s_net:
-        for p_addr, p_name, p_ip_str in probes:
-            if p_addr in s_net:
-                is_probe = True
-                probe_name = p_name
-                probe_ip = p_ip_str
-                break
+    s_net = _parse_network(subnet.cidr)
+    ifname = _local_interface_for(s_net, parsed_locals)
+    is_direct = ifname is not None
+    probe = None if is_direct else _probe_for(s_net, probes)
+    probe_name, probe_ip = probe if probe else (None, None)
 
     prefill = gateway_prefill(subnet.cidr, detected_gateways or [])
     return SubnetResponse(
@@ -129,7 +133,7 @@ def _enrich_subnet(
         gateway_source=prefill.source if prefill else None,
         is_direct_l2=is_direct,
         interface_name=ifname,
-        is_agent_probe=is_probe,
+        is_agent_probe=probe is not None,
         probe_device_name=probe_name,
         probe_device_ip=probe_ip,
     )

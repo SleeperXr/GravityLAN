@@ -69,12 +69,9 @@ export function failoverState(devices: Device[], links: OrbitLink[], starIds: It
   const viaAll = reach(buildGraph(devices, links, () => true), stars, down);
   const rescued = (id: number) => viaAll.has(id) && !viaPrimary.has(id);
 
-  const activeBackupIds = new Set<number>();
-  for (const l of links) {
-    if (isBackupLink(l) && online.has(l.source_id) && online.has(l.target_id) && (rescued(l.source_id) || rescued(l.target_id))) {
-      activeBackupIds.add(l.id);
-    }
-  }
+  const carries = (l: OrbitLink) =>
+    online.has(l.source_id) && online.has(l.target_id) && (rescued(l.source_id) || rescued(l.target_id));
+  const activeBackupIds = new Set(links.filter((l) => isBackupLink(l) && carries(l)).map((l) => l.id));
   const cutOffIds = new Set(devices.filter((d) => !isGuest(d) && d.is_online && !viaAll.has(d.id)).map((d) => d.id));
   return { activeBackupIds, cutOffIds };
 }
@@ -102,27 +99,14 @@ export function analyseResilience(devices: Device[], links: OrbitLink[], starIds
   const stars = new Set(starIds);
   const graph = buildGraph(devices, links, () => true);
   const base = reach(graph, stars);
-  const guestsOf = new Map<number, number[]>();
-  const hostOf = (d: Device): number | null => (d.parent_id != null ? d.parent_id : null);
-  for (const d of devices) {
-    const host = hostOf(d);
-    if (isGuest(d) && host != null) guestsOf.set(host, [...(guestsOf.get(host) ?? []), d.id]);
-  }
-  // A host's guests go down with it, and with their own guests (a container in a VM)
-  const withGuests = (ids: number[]): number[] => {
-    const out = [...ids];
-    for (let i = 0; i < out.length; i++) out.push(...(guestsOf.get(out[i]) ?? []));
-    return out;
-  };
+  const guestsOf = guestsByHost(devices);
 
   const singlePoints: SinglePoint[] = [];
   const dependsOn = new Map<number, number[]>();
   for (const id of base) {
-    if (stars.has(id) || (graph.get(id)?.length ?? 0) < 2) continue;
-    const without = reach(graph, stars, (n) => n === id);
-    const lost = [...base].filter((n) => n !== id && !without.has(n));
+    const lost = lostWithout(graph, stars, base, id);
     if (!lost.length) continue;
-    singlePoints.push({ id, cutOff: withGuests(lost) });
+    singlePoints.push({ id, cutOff: withGuests(guestsOf, lost) });
     for (const n of lost) dependsOn.set(n, [...(dependsOn.get(n) ?? []), id]);
   }
   singlePoints.sort((a, b) => b.cutOff.length - a.cutOff.length || a.id - b.id);
@@ -130,19 +114,46 @@ export function analyseResilience(devices: Device[], links: OrbitLink[], starIds
   // Nearest dependency first: the one cutting off the fewest devices sits closest to the device
   const impact = new Map(singlePoints.map((s) => [s.id, s.cutOff.length]));
   for (const [id, deps] of dependsOn) dependsOn.set(id, deps.sort((a, b) => (impact.get(a) ?? 0) - (impact.get(b) ?? 0)));
-  // Guests hang on their host and on everything the host hangs on
+  addGuestDependencies(devices, dependsOn);
+
+  const unconnectedIds = new Set(devices.filter((d) => !isGuest(d) && !stars.has(d.id) && !base.has(d.id)).map((d) => d.id));
+  return { singlePoints, dependsOn, unconnectedIds };
+}
+
+/** Guest ids per host id. */
+function guestsByHost(devices: Device[]): Map<number, number[]> {
+  const guestsOf = new Map<number, number[]>();
+  for (const d of devices) {
+    if (isGuest(d) && d.parent_id != null) guestsOf.set(d.parent_id, [...(guestsOf.get(d.parent_id) ?? []), d.id]);
+  }
+  return guestsOf;
+}
+
+/** A host's guests go down with it, and with their own guests (a container in a VM). */
+function withGuests(guestsOf: Map<number, number[]>, ids: number[]): number[] {
+  const out = [...ids];
+  for (let i = 0; i < out.length; i++) out.push(...(guestsOf.get(out[i]) ?? []));
+  return out;
+}
+
+/** Devices that lose every path to the stars when ``id`` fails; stars and devices with one link cut nobody off. */
+function lostWithout(graph: Graph, stars: Set<number>, base: Set<number>, id: number): number[] {
+  if (stars.has(id) || (graph.get(id)?.length ?? 0) < 2) return [];
+  const without = reach(graph, stars, (n) => n === id);
+  return [...base].filter((n) => n !== id && !without.has(n));
+}
+
+/** Guests hang on their host and on everything the host hangs on. */
+function addGuestDependencies(devices: Device[], dependsOn: Map<number, number[]>): void {
   const byId = new Map(devices.map((d) => [d.id, d]));
   const guestDeps = (d: Device, seen = new Set<number>()): number[] => {
-    const host = hostOf(d);
+    const host = d.parent_id ?? null;
     if (host == null || seen.has(host) || !byId.has(host)) return [];
     seen.add(host);
     const hostDevice = byId.get(host)!;
     return [host, ...(isGuest(hostDevice) ? guestDeps(hostDevice, seen) : (dependsOn.get(host) ?? []))];
   };
   for (const d of devices) if (isGuest(d)) dependsOn.set(d.id, guestDeps(d));
-
-  const unconnectedIds = new Set(devices.filter((d) => !isGuest(d) && !stars.has(d.id) && !base.has(d.id)).map((d) => d.id));
-  return { singlePoints, dependsOn, unconnectedIds };
 }
 
 export type ResilienceCardMode = 'auto' | 'on' | 'off';

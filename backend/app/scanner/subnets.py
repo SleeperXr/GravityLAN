@@ -78,6 +78,17 @@ async def find_subnet(db, cidr: str, exclude_id: int | None = None) -> Subnet | 
     return None
 
 
+async def _existing_by_canonical(db) -> dict[str, Subnet]:
+    """The stored subnets by canonical CIDR (the first row wins a duplicate; unparsable rows are left out)."""
+    result = await db.execute(select(Subnet))
+    existing: dict[str, Subnet] = {}
+    for row in result.scalars().all():
+        key = _canonical(row.cidr)
+        if key:
+            existing.setdefault(key, row)
+    return existing
+
+
 async def merge_subnets(
     db,
     cidrs: Iterable[str],
@@ -93,13 +104,7 @@ async def merge_subnets(
     CIDRs that were added.
     """
     names = names or {}
-    result = await db.execute(select(Subnet))
-    existing: dict[str, Subnet] = {}
-    for row in result.scalars().all():
-        key = _canonical(row.cidr)
-        if key:
-            existing.setdefault(key, row)
-
+    existing = await _existing_by_canonical(db)
     added = []
     for raw in cidrs:
         cidr = _canonical(raw)

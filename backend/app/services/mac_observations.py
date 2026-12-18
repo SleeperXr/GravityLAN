@@ -125,13 +125,20 @@ async def close_conflicts_on_clean_sighting(
     cutoff = (now or datetime.now(UTC)) - CONFLICT_QUIET_PERIOD
     closed = 0
     for row in rows:
-        seen = row.last_seen or row.first_seen
-        if seen is not None and seen.tzinfo is None:
-            seen = seen.replace(tzinfo=UTC)
-        if seen is None or seen < cutoff:
+        if _went_quiet(row, cutoff):
             await db.delete(row)
             closed += 1
     return closed, closed < len(rows)
+
+
+def _went_quiet(row: DeviceMacObservation, cutoff: datetime) -> bool:
+    """Whether the foreign MAC of an observation was last heard before ``cutoff`` (or never)."""
+    seen = row.last_seen or row.first_seen
+    if seen is None:
+        return True
+    if seen.tzinfo is None:
+        seen = seen.replace(tzinfo=UTC)
+    return seen < cutoff
 
 
 async def devices_with_open_conflicts(db: AsyncSession) -> set[int]:
@@ -310,50 +317,60 @@ async def adopt_confirmed_targets(
     changed: list[Device] = []
     skipped: list[int] = []
     for target_id, expected_ip, expected_doc_mac in targets:
-        clean_ip = expected_ip.strip()
-        expected_mac = normalise_mac(expected_doc_mac)
-        if expected_mac == new:
+        dev = await _adopt_for_target(db, new, target_id, expected_ip.strip(), normalise_mac(expected_doc_mac))
+        if dev is None:
             skipped.append(target_id)
-            continue
-
-        mac_match = func.lower(Device.mac) == expected_mac if expected_mac is not None else Device.mac.is_(None)
-        open_obs_exists = exists(
-            select(DeviceMacObservation.id).where(
-                DeviceMacObservation.device_id == Device.id,
-                DeviceMacObservation.observed_mac == new,
-                DeviceMacObservation.state == OPEN,
-            )
-        )
-        res = await db.execute(
-            update(Device)
-            .where(
-                Device.id == target_id,
-                Device.ip == clean_ip,
-                mac_match,
-                open_obs_exists,
-            )
-            .values(mac=new)
-        )
-        if (res.rowcount or 0) == 0:
-            skipped.append(target_id)
-            continue
-
-        disc = (await db.execute(select(DiscoveredHost).where(DiscoveredHost.ip == clean_ip))).scalar_one_or_none()
-        if disc is not None and (not is_usable_mac(disc.mac) or normalise_mac(disc.mac) == expected_mac):
-            disc.mac = new
-        db.add(DeviceHistory(
-            device_id=target_id,
-            status="mac_changed",
-            read=False,
-            message=f"MAC changed from {expected_mac or 'none'} to {new} (adopted)"[:255],
-        ))
-        await clear_observations(db, target_id)
-        dev = (await db.execute(
-            select(Device).where(Device.id == target_id).execution_options(populate_existing=True)
-        )).scalar_one()
-        changed.append(dev)
-
+        else:
+            changed.append(dev)
     return changed, skipped
+
+
+async def _adopt_for_target(
+    db: AsyncSession, new: str, target_id: int, clean_ip: str, expected_mac: str | None,
+) -> Device | None:
+    """Adopt ``new`` for one confirmed target; the reloaded device, or None when skipped."""
+    if expected_mac == new:
+        return None
+    if not await _conditional_mac_update(db, new, target_id, clean_ip, expected_mac):
+        return None
+    disc = (await db.execute(select(DiscoveredHost).where(DiscoveredHost.ip == clean_ip))).scalar_one_or_none()
+    if disc is not None and (not is_usable_mac(disc.mac) or normalise_mac(disc.mac) == expected_mac):
+        disc.mac = new
+    db.add(DeviceHistory(
+        device_id=target_id,
+        status="mac_changed",
+        read=False,
+        message=f"MAC changed from {expected_mac or 'none'} to {new} (adopted)"[:255],
+    ))
+    await clear_observations(db, target_id)
+    return (await db.execute(
+        select(Device).where(Device.id == target_id).execution_options(populate_existing=True)
+    )).scalar_one()
+
+
+async def _conditional_mac_update(
+    db: AsyncSession, new: str, target_id: int, clean_ip: str, expected_mac: str | None,
+) -> bool:
+    """Set the MAC only while id, IP, documented MAC and the open observation still match; True when it did."""
+    mac_match = func.lower(Device.mac) == expected_mac if expected_mac is not None else Device.mac.is_(None)
+    open_obs_exists = exists(
+        select(DeviceMacObservation.id).where(
+            DeviceMacObservation.device_id == Device.id,
+            DeviceMacObservation.observed_mac == new,
+            DeviceMacObservation.state == OPEN,
+        )
+    )
+    res = await db.execute(
+        update(Device)
+        .where(
+            Device.id == target_id,
+            Device.ip == clean_ip,
+            mac_match,
+            open_obs_exists,
+        )
+        .values(mac=new)
+    )
+    return (res.rowcount or 0) > 0
 
 
 async def has_open_observation(db: AsyncSession, device: Device, mac: str) -> bool:

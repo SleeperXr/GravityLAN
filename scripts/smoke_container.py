@@ -547,14 +547,116 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def run_smoke_test(args: argparse.Namespace) -> int:
-    run_id = uuid.uuid4().hex[:12]
-    container_name = f"gravitylan-smoke-{run_id}"
-    volume_name = f"gravitylan-smoke-data-{run_id}"
-    synthetic_password = f"smoke-{secrets.token_urlsafe(18)}"
-    deadline = time.monotonic() + args.overall_timeout
+class _SmokeRun:
+    """One smoke run: an isolated volume and container, the synthetic password and the overall deadline."""
 
-    interrupted_signal: list[int] = []
+    def __init__(self, args: argparse.Namespace) -> None:
+        run_id = uuid.uuid4().hex[:12]
+        self.args = args
+        self.container = f"gravitylan-smoke-{run_id}"
+        self.volume = f"gravitylan-smoke-data-{run_id}"
+        self.password = f"smoke-{secrets.token_urlsafe(18)}"
+        self.deadline = time.monotonic() + args.overall_timeout
+
+    def probe(self, request: dict[str, Any], timeout: float) -> dict[str, Any]:
+        return _exec_probe(self.container, request, deadline=self.deadline, timeout=timeout, secret=self.password)
+
+    def wait_ready(self) -> dict[str, Any]:
+        return _wait_for_ready(
+            self.container,
+            ready_timeout=self.args.ready_timeout,
+            http_timeout=self.args.http_timeout,
+            deadline=self.deadline,
+            secret=self.password,
+        )
+
+    def start(self) -> None:
+        args = self.args
+        print(f"[smoke] Creating isolated volume {self.volume}")
+        _run_docker(["volume", "create", self.volume], timeout=_remaining_time(self.deadline, 15.0))
+        print(f"[smoke] Starting container {self.container} from {args.image} (--network=none, PUID={args.puid}, PGID={args.pgid})")
+        _run_docker(
+            [
+                "run",
+                "-d",
+                "--name",
+                self.container,
+                "--network=none",
+                "-v",
+                f"{self.volume}:/app/data",
+                "-e",
+                f"PUID={args.puid}",
+                "-e",
+                f"PGID={args.pgid}",
+                "-e",
+                "GRAVITYLAN_SECURE_COOKIES=false",
+                args.image,
+            ],
+            timeout=_remaining_time(self.deadline, 30.0),
+        )
+
+    def first_boot_checks(self) -> None:
+        """Steps 1-4: health, server process, GravityUI, setup and the first login."""
+        args = self.args
+        health = self.wait_ready()
+        print(f"[smoke] 1/7 Health ready: status={health['status']} version={health.get('version')}")
+
+        proc_info = self.probe({"action": "process", "puid": args.puid, "pgid": args.pgid}, 15.0)
+        print(
+            f"[smoke] 2/7 Server process verified: pids={proc_info['server_pids']} "
+            f"uid={proc_info['uid']} gid={proc_info['gid']} db_size={proc_info['db_size']}"
+        )
+
+        ui_info = self.probe({"action": "ui", "http_timeout": args.http_timeout}, args.http_timeout + 10.0)
+        print(
+            f"[smoke] 3/7 GravityUI verified: GET / -> {ui_info['redirect_status']} {ui_info['redirect_location']}, "
+            f"asset {ui_info['asset']} ({ui_info['asset_bytes']} bytes)"
+        )
+
+        setup_info = self.probe(
+            {"action": "setup_and_login", "password": self.password, "http_timeout": args.http_timeout},
+            args.http_timeout * 4 + 15.0,
+        )
+        print(
+            f"[smoke] 4/7 Setup + initial login verified: /api/auth/me={setup_info['me_status']} "
+            f"/api/devices={setup_info['devices_status']}"
+        )
+
+    def restart_checks(self) -> None:
+        """Steps 5-7: restart on the same volume, the process again, and a fresh login on the kept data."""
+        args = self.args
+        print(f"[smoke] 5/7 Restarting container {self.container} with the same volume {self.volume}")
+        _run_docker(
+            ["restart", "-t", str(RESTART_STOP_TIMEOUT_SECONDS), self.container],
+            timeout=_remaining_time(self.deadline, 30.0),
+        )
+
+        health_after = self.wait_ready()
+        proc_after = self.probe({"action": "process", "puid": args.puid, "pgid": args.pgid}, 15.0)
+        print(
+            f"[smoke] 6/7 Restarted container ready: status={health_after['status']} "
+            f"pids={proc_after['server_pids']} uid={proc_after['uid']} gid={proc_after['gid']}"
+        )
+
+        restart_info = self.probe(
+            {"action": "post_restart_login", "password": self.password, "http_timeout": args.http_timeout},
+            args.http_timeout * 4 + 15.0,
+        )
+        print(
+            f"[smoke] 7/7 Post-restart persistence & fresh login verified: "
+            f"/api/auth/me={restart_info['me_status']} /api/devices={restart_info['devices_status']}"
+        )
+
+    def fail(self, message: str, created_any: bool, exit_code: int) -> int:
+        """Report a failed run, collect diagnostics once resources exist, and return ``exit_code``."""
+        print(message, file=sys.stderr)
+        if created_any:
+            _collect_diagnostics(self.container, secret=self.password, diagnostics_dir=self.args.diagnostics_dir)
+        return exit_code
+
+
+def _install_signal_handlers(interrupted_signal: list[int]) -> dict[int, Any]:
+    """SIGINT/SIGTERM raise KeyboardInterrupt (and are noted) so cleanup runs; returns the previous handlers."""
 
     def _handle_signal(signum: int, _frame: Any) -> None:
         interrupted_signal.append(signum)
@@ -566,148 +668,47 @@ def run_smoke_test(args: argparse.Namespace) -> int:
         if sig is not None:
             previous_handlers[sig] = signal.getsignal(sig)
             signal.signal(sig, _handle_signal)
+    return previous_handlers
 
-    created_any = False
-    exit_code = 0
-    try:
-        # Verify the local image exists before creating any test resources.
-        _run_docker(["image", "inspect", args.image], timeout=_remaining_time(deadline, 15.0))
 
-        created_any = True
-        print(f"[smoke] Creating isolated volume {volume_name}")
-        _run_docker(["volume", "create", volume_name], timeout=_remaining_time(deadline, 15.0))
-
-        print(f"[smoke] Starting container {container_name} from {args.image} (--network=none, PUID={args.puid}, PGID={args.pgid})")
-        _run_docker(
-            [
-                "run",
-                "-d",
-                "--name",
-                container_name,
-                "--network=none",
-                "-v",
-                f"{volume_name}:/app/data",
-                "-e",
-                f"PUID={args.puid}",
-                "-e",
-                f"PGID={args.pgid}",
-                "-e",
-                "GRAVITYLAN_SECURE_COOKIES=false",
-                args.image,
-            ],
-            timeout=_remaining_time(deadline, 30.0),
-        )
-
-        health = _wait_for_ready(
-            container_name,
-            ready_timeout=args.ready_timeout,
-            http_timeout=args.http_timeout,
-            deadline=deadline,
-            secret=synthetic_password,
-        )
-        print(f"[smoke] 1/7 Health ready: status={health['status']} version={health.get('version')}")
-
-        proc_info = _exec_probe(
-            container_name,
-            {"action": "process", "puid": args.puid, "pgid": args.pgid},
-            deadline=deadline,
-            timeout=15.0,
-            secret=synthetic_password,
-        )
-        print(
-            f"[smoke] 2/7 Server process verified: pids={proc_info['server_pids']} "
-            f"uid={proc_info['uid']} gid={proc_info['gid']} db_size={proc_info['db_size']}"
-        )
-
-        ui_info = _exec_probe(
-            container_name,
-            {"action": "ui", "http_timeout": args.http_timeout},
-            deadline=deadline,
-            timeout=args.http_timeout + 10.0,
-            secret=synthetic_password,
-        )
-        print(
-            f"[smoke] 3/7 GravityUI verified: GET / -> {ui_info['redirect_status']} {ui_info['redirect_location']}, "
-            f"asset {ui_info['asset']} ({ui_info['asset_bytes']} bytes)"
-        )
-
-        setup_info = _exec_probe(
-            container_name,
-            {"action": "setup_and_login", "password": synthetic_password, "http_timeout": args.http_timeout},
-            deadline=deadline,
-            timeout=args.http_timeout * 4 + 15.0,
-            secret=synthetic_password,
-        )
-        print(
-            f"[smoke] 4/7 Setup + initial login verified: /api/auth/me={setup_info['me_status']} "
-            f"/api/devices={setup_info['devices_status']}"
-        )
-
-        print(f"[smoke] 5/7 Restarting container {container_name} with the same volume {volume_name}")
-        _run_docker(
-            ["restart", "-t", str(RESTART_STOP_TIMEOUT_SECONDS), container_name],
-            timeout=_remaining_time(deadline, 30.0),
-        )
-
-        health_after = _wait_for_ready(
-            container_name,
-            ready_timeout=args.ready_timeout,
-            http_timeout=args.http_timeout,
-            deadline=deadline,
-            secret=synthetic_password,
-        )
-        proc_after = _exec_probe(
-            container_name,
-            {"action": "process", "puid": args.puid, "pgid": args.pgid},
-            deadline=deadline,
-            timeout=15.0,
-            secret=synthetic_password,
-        )
-        print(
-            f"[smoke] 6/7 Restarted container ready: status={health_after['status']} "
-            f"pids={proc_after['server_pids']} uid={proc_after['uid']} gid={proc_after['gid']}"
-        )
-
-        restart_info = _exec_probe(
-            container_name,
-            {"action": "post_restart_login", "password": synthetic_password, "http_timeout": args.http_timeout},
-            deadline=deadline,
-            timeout=args.http_timeout * 4 + 15.0,
-            secret=synthetic_password,
-        )
-        print(
-            f"[smoke] 7/7 Post-restart persistence & fresh login verified: "
-            f"/api/auth/me={restart_info['me_status']} /api/devices={restart_info['devices_status']}"
-        )
-
-    except KeyboardInterrupt as exc:
-        print(f"[smoke] ABORTED: {exc}", file=sys.stderr)
-        if created_any:
-            _collect_diagnostics(container_name, secret=synthetic_password, diagnostics_dir=args.diagnostics_dir)
-        exit_code = 128 + interrupted_signal[0] if interrupted_signal else 130
-    except SmokeTestError as exc:
-        print(f"[smoke] FAIL: {sanitize_text(str(exc), synthetic_password)}", file=sys.stderr)
-        if created_any:
-            _collect_diagnostics(container_name, secret=synthetic_password, diagnostics_dir=args.diagnostics_dir)
-        exit_code = 1
-    except Exception as exc:  # noqa: BLE001 — top-level CLI boundary to ensure diagnostics and cleanup run
-        print(f"[smoke] UNEXPECTED ERROR: {sanitize_text(str(exc), synthetic_password)}", file=sys.stderr)
-        if created_any:
-            _collect_diagnostics(container_name, secret=synthetic_password, diagnostics_dir=args.diagnostics_dir)
-        exit_code = 1
-    finally:
-        cleanup_errors: list[str] = []
-        if created_any:
-            cleanup_errors = _cleanup_resources(container_name, volume_name)
-        for sig, handler in previous_handlers.items():
-            signal.signal(sig, handler)
-
+def _final_exit_code(exit_code: int, cleanup_errors: list[str]) -> int:
     if cleanup_errors and exit_code == 0:
         print("[smoke] FAIL: Smoke checks passed, but cleanup left test resources behind.", file=sys.stderr)
         return 1
     if exit_code == 0:
         print("[smoke] PASS: Container smoke test completed successfully.")
     return exit_code
+
+
+def run_smoke_test(args: argparse.Namespace) -> int:
+    run = _SmokeRun(args)
+    interrupted_signal: list[int] = []
+    previous_handlers = _install_signal_handlers(interrupted_signal)
+
+    created_any = False
+    exit_code = 0
+    try:
+        # Verify the local image exists before creating any test resources.
+        _run_docker(["image", "inspect", args.image], timeout=_remaining_time(run.deadline, 15.0))
+        created_any = True
+        run.start()
+        run.first_boot_checks()
+        run.restart_checks()
+    except KeyboardInterrupt as exc:
+        exit_code = run.fail(f"[smoke] ABORTED: {exc}", created_any,
+                             128 + interrupted_signal[0] if interrupted_signal else 130)
+    except SmokeTestError as exc:
+        exit_code = run.fail(f"[smoke] FAIL: {sanitize_text(str(exc), run.password)}", created_any, 1)
+    except Exception as exc:  # noqa: BLE001 — top-level CLI boundary to ensure diagnostics and cleanup run
+        exit_code = run.fail(f"[smoke] UNEXPECTED ERROR: {sanitize_text(str(exc), run.password)}", created_any, 1)
+    finally:
+        cleanup_errors: list[str] = []
+        if created_any:
+            cleanup_errors = _cleanup_resources(run.container, run.volume)
+        for sig, handler in previous_handlers.items():
+            signal.signal(sig, handler)
+
+    return _final_exit_code(exit_code, cleanup_errors)
 
 
 def main(argv: list[str] | None = None) -> int:

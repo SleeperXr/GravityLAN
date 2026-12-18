@@ -63,6 +63,15 @@ def plan_segments(
     ``coverage`` maps each tier to the (first bucket start, last bucket end) it
     holds, or None when it is empty; raw rows always reach up to now.
     """
+    segments = _segments_from(window_start, preferred, coverage)
+    _fill_window_start(segments, window_start, coverage)
+    return segments
+
+
+def _segments_from(
+    window_start: datetime, preferred: int, coverage: dict[int, tuple[datetime, datetime] | None],
+) -> list[Segment]:
+    """Segments from the preferred tier down to raw, each tier picking up where the coarser one ends."""
     segments: list[Segment] = []
     cursor = window_start
     for tier in TIERS[TIERS.index(preferred):]:
@@ -74,8 +83,13 @@ def plan_segments(
             continue
         segments.append(Segment(tier, cursor, cov[1]))
         cursor = cov[1]
+    return segments
 
-    # The oldest segment's tier may only start inside the window: fill with coarser tiers
+
+def _fill_window_start(
+    segments: list[Segment], window_start: datetime, coverage: dict[int, tuple[datetime, datetime] | None],
+) -> None:
+    """The oldest segment's tier may only start inside the window: fill with coarser tiers."""
     first = segments[0]
     cov = coverage.get(first.tier)
     earliest = max(first.start, cov[0]) if cov else datetime.max
@@ -91,7 +105,6 @@ def plan_segments(
         segments[0].start = max(segments[0].start, boundary)
         segments.insert(0, Segment(tier, window_start, boundary))
         earliest = max(window_start, coarse[0])
-    return segments
 
 
 async def _coverage(db: AsyncSession, raw_ts, rollup) -> dict[int, tuple[datetime, datetime] | None]:
@@ -233,6 +246,14 @@ HEALTH_WINDOWS: dict[str, timedelta] = {
 }
 
 
+def _preloaded_totals(device_ids: list[int], points: dict[int, list[HealthPoint]]) -> dict[int, tuple[int, int]]:
+    """(online, samples) per device from already loaded health points."""
+    return {
+        dev_id: (sum(p.online for p in pts), sum(p.samples for p in pts))
+        for dev_id in device_ids if (pts := points.get(dev_id, []))
+    }
+
+
 async def load_health_window_uptimes(
     db: AsyncSession,
     device_ids: list[int],
@@ -260,56 +281,46 @@ async def load_health_window_uptimes(
 
     for period_key, delta in HEALTH_WINDOWS.items():
         if period_key == preloaded_period and preloaded_points is not None:
-            for dev_id in device_ids:
-                pts = preloaded_points.get(dev_id, [])
-                total = sum(p.samples for p in pts)
-                if total:
-                    result[dev_id][period_key] = round(sum(p.online for p in pts) / total * 100.0, 1)
-            continue
-
-        w_start = now - delta
-        preferred = choose_resolution(delta, retention)
-        totals: dict[int, list[int]] = defaultdict(lambda: [0, 0])  # [online, samples]
-
-        for segment in plan_segments(w_start, preferred, coverage):
-            if segment.tier == RAW:
-                s = DeviceHealthSample
-                res = await db.execute(
-                    select(
-                        s.device_id,
-                        func.count(),
-                        func.sum(case((s.is_online, 1), else_=0)),
-                    )
-                    .where(s.device_id.in_(device_ids), *_range_filter(s.timestamp, segment))
-                    .group_by(s.device_id)
-                )
-                for dev_id, samples, online in res.all():
-                    totals[dev_id][0] += int(online or 0)
-                    totals[dev_id][1] += int(samples or 0)
-            else:
-                r = DeviceHealthRollup
-                res = await db.execute(
-                    select(
-                        r.device_id,
-                        func.sum(r.samples),
-                        func.sum(r.online),
-                    )
-                    .where(
-                        r.device_id.in_(device_ids),
-                        r.resolution == segment.tier,
-                        *_range_filter(r.bucket_start, segment),
-                    )
-                    .group_by(r.device_id)
-                )
-                for dev_id, samples, online in res.all():
-                    totals[dev_id][0] += int(online or 0)
-                    totals[dev_id][1] += int(samples or 0)
-
+            totals = _preloaded_totals(device_ids, preloaded_points)
+        else:
+            plan = plan_segments(now - delta, choose_resolution(delta, retention), coverage)
+            totals = await _window_totals(db, device_ids, plan)
         for dev_id, (online, samples) in totals.items():
             if samples:
                 result[dev_id][period_key] = round(online / samples * 100.0, 1)
 
     return result
+
+
+async def _segment_counts(db: AsyncSession, device_ids: list[int], segment: Segment) -> list:
+    """(device id, samples, online) per device in one segment, from raw rows or the segment's rollup tier."""
+    if segment.tier == RAW:
+        s = DeviceHealthSample
+        query = (
+            select(s.device_id, func.count(), func.sum(case((s.is_online, 1), else_=0)))
+            .where(s.device_id.in_(device_ids), *_range_filter(s.timestamp, segment))
+        )
+    else:
+        r = DeviceHealthRollup
+        query = (
+            select(r.device_id, func.sum(r.samples), func.sum(r.online))
+            .where(
+                r.device_id.in_(device_ids),
+                r.resolution == segment.tier,
+                *_range_filter(r.bucket_start, segment),
+            )
+        )
+    return (await db.execute(query.group_by(query.selected_columns[0]))).all()
+
+
+async def _window_totals(db: AsyncSession, device_ids: list[int], plan: list[Segment]) -> dict[int, list[int]]:
+    """[online, samples] per device summed over the segments of one window."""
+    totals: dict[int, list[int]] = defaultdict(lambda: [0, 0])
+    for segment in plan:
+        for dev_id, samples, online in await _segment_counts(db, device_ids, segment):
+            totals[dev_id][0] += int(online or 0)
+            totals[dev_id][1] += int(samples or 0)
+    return totals
 
 
 # ---------------------------------------------------------------------------

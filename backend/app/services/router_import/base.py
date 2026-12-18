@@ -78,6 +78,30 @@ def is_lan_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return ip.is_private and not is_blocked_webhook_ip(ip)
 
 
+def _ip_literal(value: str):
+    """The address ``value`` spells, or None for a host name."""
+    try:
+        return ipaddress.ip_address(value)
+    except ValueError:
+        return None
+
+
+async def _resolve(host: str) -> list:
+    """Every address ``host`` resolves to (RouterImportError when the lookup fails)."""
+    try:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError):
+        raise RouterImportError(f"The host name {host} could not be resolved.", 400) from None
+    return [addr for *_, sockaddr in infos if (addr := _ip_literal(sockaddr[0].split("%", 1)[0])) is not None]
+
+
+def _refuse_numeric_host(host: str) -> None:
+    """Refuse numeric forms such as 2130706433 or 127.1 that resolvers still read as an address."""
+    last_label = host.rsplit(".", 1)[-1]
+    if last_label.isdigit() or last_label.lower().startswith("0x"):
+        raise RouterImportError("Use a dotted IPv4 address or a host name.", 400)
+
+
 async def resolve_lan_target(host: str) -> str:
     """The private address to contact for ``host``, or RouterImportError (400) when it is none.
 
@@ -87,24 +111,11 @@ async def resolve_lan_target(host: str) -> str:
     host = (host or "").strip().strip("[]").rstrip(".")
     if not host:
         raise RouterImportError("Enter the router's address.", 400)
-    try:
-        return _checked(ipaddress.ip_address(host), host)
-    except ValueError:
-        pass
-    last_label = host.rsplit(".", 1)[-1]
-    if last_label.isdigit() or last_label.lower().startswith("0x"):
-        # Numeric forms such as 2130706433 or 127.1 that resolvers still read as an address
-        raise RouterImportError("Use a dotted IPv4 address or a host name.", 400)
-    try:
-        infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
-    except (socket.gaierror, UnicodeError):
-        raise RouterImportError(f"The host name {host} could not be resolved.", 400) from None
-    addresses = []
-    for *_, sockaddr in infos:
-        try:
-            addresses.append(ipaddress.ip_address(sockaddr[0].split("%", 1)[0]))
-        except ValueError:
-            continue
+    literal = _ip_literal(host)
+    if literal is not None:
+        return _checked(literal, host)
+    _refuse_numeric_host(host)
+    addresses = await _resolve(host)
     if not addresses:
         raise RouterImportError(f"The host name {host} could not be resolved.", 400)
     for addr in addresses:

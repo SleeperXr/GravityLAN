@@ -154,13 +154,29 @@ def build_networks(
         if cidr in seen:
             continue
         seen.add(cidr)
-        if_name = (if_names.get(if_index) or if_descrs.get(if_index) or "").strip() or None
-        vlan_id = parse_vlan_id(if_name) or parse_vlan_id(if_descrs.get(if_index))
-        alias = (if_aliases.get(if_index) or "").strip()
-        vlan_name = vlan_names.get(vlan_id, "").strip() if vlan_id else ""
-        name = alias or vlan_name or if_name or None
-        networks.append(RouterNetwork(cidr=cidr, gateway_ip=str(addr), name=name, vlan_id=vlan_id, interface=if_name))
+        networks.append(_router_network(cidr, addr, if_index, if_names, if_aliases, if_descrs, vlan_names))
     return networks
+
+
+def _interface_name(if_index: int | None, if_names: dict[int, str], if_descrs: dict[int, str]) -> str | None:
+    """ifName, else ifDescr, stripped; None when both are empty."""
+    return (if_names.get(if_index) or if_descrs.get(if_index) or "").strip() or None
+
+
+def _vlan_name(vlan_id: int | None, vlan_names: dict[int, str]) -> str:
+    return vlan_names.get(vlan_id, "").strip() if vlan_id else ""
+
+
+def _router_network(
+    cidr: str, addr: ipaddress.IPv4Address, if_index: int | None, if_names: dict[int, str],
+    if_aliases: dict[int, str], if_descrs: dict[int, str], vlan_names: dict[int, str],
+) -> RouterNetwork:
+    """One network, named by interface alias, else VLAN name, else interface name."""
+    if_name = _interface_name(if_index, if_names, if_descrs)
+    vlan_id = parse_vlan_id(if_name) or parse_vlan_id(if_descrs.get(if_index))
+    alias = (if_aliases.get(if_index) or "").strip()
+    name = alias or _vlan_name(vlan_id, vlan_names) or if_name
+    return RouterNetwork(cidr=cidr, gateway_ip=str(addr), name=name, vlan_id=vlan_id, interface=if_name)
 
 
 async def read_networks(walk: Walk) -> list[RouterNetwork]:
@@ -261,11 +277,7 @@ class PysnmpWalker:
         auth_key, priv_key = secrets.get("auth_key") or None, secrets.get("priv_key") or None
         if priv_key and not auth_key:
             raise RouterImportError("SNMPv3 encryption (privacy) needs an authentication password as well.", 400)
-        kwargs = {}
-        if auth_key:
-            kwargs["authProtocol"] = getattr(hlapi, _AUTH_PROTOCOLS[str(options.get("auth_protocol") or "SHA")])
-        if priv_key:
-            kwargs["privProtocol"] = getattr(hlapi, _PRIV_PROTOCOLS[str(options.get("priv_protocol") or "AES")])
+        kwargs = _usm_protocols(hlapi, options, auth_key, priv_key)
         return hlapi.UsmUserData(user, authKey=auth_key, privKey=priv_key, **kwargs)
 
     async def _udp_target(self):
@@ -304,8 +316,18 @@ class PysnmpWalker:
     def close(self) -> None:
         try:
             self._engine.close_dispatcher()
-        except Exception:  # pragma: no cover - best effort cleanup
-            pass
+        except Exception as exc:  # pragma: no cover - best effort cleanup
+            logger.debug("SNMP dispatcher did not close cleanly: %s", exc)
+
+
+def _usm_protocols(hlapi, options: dict, auth_key: str | None, priv_key: str | None) -> dict:
+    """The authProtocol/privProtocol arguments for the keys that are set (SHA and AES by default)."""
+    kwargs = {}
+    if auth_key:
+        kwargs["authProtocol"] = getattr(hlapi, _AUTH_PROTOCOLS[str(options.get("auth_protocol") or "SHA")])
+    if priv_key:
+        kwargs["privProtocol"] = getattr(hlapi, _PRIV_PROTOCOLS[str(options.get("priv_protocol") or "AES")])
+    return kwargs
 
 
 class SnmpProvider(RouterProvider):

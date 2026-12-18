@@ -55,6 +55,15 @@ async def create_rack(rack: RackCreate, db: AsyncSession = Depends(get_db)):
     await db.refresh(db_rack)
     return db_rack
 
+async def _placed_in_rack(db: AsyncSession, rack_id: int) -> list[tuple[str, int, int]]:
+    """(name, unit, height) of every device and item placed in the rack."""
+    devices = (await db.execute(select(DeviceModel).where(DeviceModel.rack_id == rack_id, DeviceModel.rack_unit.is_not(None)))).scalars().all()
+    items = (await db.execute(select(RackItemModel).where(RackItemModel.rack_id == rack_id, RackItemModel.rack_unit.is_not(None)))).scalars().all()
+    placed = [(d.display_name or d.ip, d.rack_unit, d.rack_height or 1) for d in devices]
+    placed += [(i.name, i.rack_unit, i.rack_height or 1) for i in items]
+    return placed
+
+
 @router.patch("/racks/{rack_id}", response_model=RackSchema, dependencies=[policy(scope="topology:write")])
 async def update_rack(rack_id: int, patch: RackPatch, db: AsyncSession = Depends(get_db)):
     """Rename a rack or change its height (units) and width; refused while something in it would not fit."""
@@ -65,11 +74,7 @@ async def update_rack(rack_id: int, patch: RackPatch, db: AsyncSession = Depends
     if any(field in values and values[field] is None for field in ("name", "units", "width")):
         raise HTTPException(status_code=422, detail="This field cannot be cleared")
     units = values.get("units", rack.units)
-    devices = (await db.execute(select(DeviceModel).where(DeviceModel.rack_id == rack_id, DeviceModel.rack_unit.is_not(None)))).scalars().all()
-    items = (await db.execute(select(RackItemModel).where(RackItemModel.rack_id == rack_id, RackItemModel.rack_unit.is_not(None)))).scalars().all()
-    placed = [(d.display_name or d.ip, d.rack_unit, d.rack_height or 1) for d in devices]
-    placed += [(i.name, i.rack_unit, i.rack_height or 1) for i in items]
-    for name, unit, height in placed:
+    for name, unit, height in await _placed_in_rack(db, rack_id):
         if unit > units or unit - height + 1 < 1:
             raise HTTPException(status_code=409, detail=f"{name} sits on unit {unit}; move it before making the rack smaller")
     for field, value in values.items():

@@ -88,6 +88,68 @@ def usable_ip(value: str) -> str | None:
     return str(addr)
 
 
+def _listed_addresses(interfaces: list) -> list:
+    """The ``ip-address`` of every ``ip-addresses`` entry of a guest agent or LXC interface list."""
+    return [a.get("ip-address", "") for i in interfaces for a in i.get("ip-addresses", [])]
+
+
+def _is_net_option(key: str, value) -> bool:
+    """Whether a container config entry is a network device line (``net0``, ``net1``, ...)."""
+    return key.startswith("net") and key[3:].isdigit() and isinstance(value, str)
+
+
+def _static_lxc_addresses(config: dict) -> list:
+    """The ``ip=`` and ``ip6=`` values of a container's network device lines."""
+    return [part.split("=", 1)[1] for key, value in config.items() if _is_net_option(key, value)
+            for part in value.split(",") if part.startswith(("ip=", "ip6="))]
+
+
+@dataclass
+class _GuestRef:
+    """A guest from the cluster resource list, before its addresses are read."""
+
+    kind: str
+    vmid: int
+    node: str
+    name: str
+    running: bool
+
+    @property
+    def identity(self) -> str:
+        return f"{self.kind}/{self.vmid}"
+
+    @property
+    def prefix(self) -> str:
+        return f"nodes/{quote(self.node, safe='')}/{self.kind}/{self.vmid}"
+
+
+def _is_guest_resource(resource) -> bool:
+    """Whether a cluster resource is a VM or container (templates are not guests)."""
+    return isinstance(resource, dict) and resource.get("type") in ("qemu", "lxc") and not resource.get("template")
+
+
+def _guest_ref(resource) -> _GuestRef | Skipped | None:
+    """The guest a cluster resource describes, a Skipped entry for one that cannot be read, or None."""
+    if not _is_guest_resource(resource):
+        return None
+    kind = resource["type"]
+    vmid = resource.get("vmid")
+    node = resource.get("node")
+    name = str(resource.get("name") or "").strip()[:100]
+    if not name or not node or not isinstance(vmid, int):
+        return Skipped(f"{kind}/{vmid}", name, "incomplete")
+    running = resource.get("status") == "running"
+    # A stopped VM has no guest agent to ask; never reuse stale agent data.
+    if kind == "qemu" and not running:
+        return Skipped(f"{kind}/{vmid}", name, "vm_stopped")
+    return _GuestRef(kind, vmid, str(node), name, running)
+
+
+def _usable_ips(addresses: list) -> list[str]:
+    """The sorted, de-duplicated usable addresses among the reported values."""
+    return sorted({ip for value in addresses if isinstance(value, str) and (ip := usable_ip(value))})
+
+
 class ProxmoxClient:
     """GET-only client for the Proxmox VE API with an API token."""
 
@@ -114,17 +176,14 @@ class ProxmoxClient:
     async def _guest_addresses(self, prefix: str, kind: str, running: bool) -> list:
         if kind == "qemu":
             data = await self.get(prefix + "/agent/network-get-interfaces")
-            return [a.get("ip-address", "") for i in data.get("result", []) for a in i.get("ip-addresses", [])]
+            return _listed_addresses(data.get("result", []))
         if running:
             interfaces = await self.get(prefix + "/interfaces")
             addresses = [i.get(key, "") for i in interfaces for key in ("inet", "inet6")]
-            addresses.extend(a.get("ip-address", "") for i in interfaces for a in i.get("ip-addresses", []))
+            addresses.extend(_listed_addresses(interfaces))
             return addresses
         # Static LXC addresses are known while the container is stopped; DHCP ones are not.
-        config = await self.get(prefix + "/config")
-        return [part.split("=", 1)[1] for key, value in config.items()
-                if key.startswith("net") and key[3:].isdigit() and isinstance(value, str)
-                for part in value.split(",") if part.startswith(("ip=", "ip6="))]
+        return _static_lxc_addresses(await self.get(prefix + "/config"))
 
     async def discover(self) -> tuple[list[Guest], list[Skipped]]:
         """All VMs and containers with at least one usable address, and the ones skipped with the reason."""
@@ -134,28 +193,17 @@ class ProxmoxClient:
         semaphore = asyncio.Semaphore(4)
 
         async def read_guest(resource) -> Guest | Skipped | None:
-            if not isinstance(resource, dict) or resource.get("type") not in ("qemu", "lxc") or resource.get("template"):
-                return None
-            kind = resource["type"]
-            vmid = resource.get("vmid")
-            node = resource.get("node")
-            name = str(resource.get("name") or "").strip()[:100]
-            identity = f"{kind}/{vmid}"
-            if not name or not node or not isinstance(vmid, int):
-                return Skipped(identity, name, "incomplete")
-            running = resource.get("status") == "running"
-            # A stopped VM has no guest agent to ask; never reuse stale agent data.
-            if kind == "qemu" and not running:
-                return Skipped(identity, name, "vm_stopped")
-            prefix = f"nodes/{quote(str(node), safe='')}/{kind}/{vmid}"
+            ref = _guest_ref(resource)
+            if not isinstance(ref, _GuestRef):
+                return ref
             async with semaphore:
                 try:
-                    addresses = await self._guest_addresses(prefix, kind, running)
+                    addresses = await self._guest_addresses(ref.prefix, ref.kind, ref.running)
                 except (ProxmoxError, TypeError, AttributeError, KeyError):
                     # A missing guest agent or per-guest ACL must not hide the other guests
-                    return Skipped(identity, name, "unreadable")
-            ips = sorted({ip for value in addresses if isinstance(value, str) and (ip := usable_ip(value))})
-            return Guest(identity, name, ips, str(node)) if ips else Skipped(identity, name, "no_address")
+                    return Skipped(ref.identity, ref.name, "unreadable")
+            ips = _usable_ips(addresses)
+            return Guest(ref.identity, ref.name, ips, ref.node) if ips else Skipped(ref.identity, ref.name, "no_address")
 
         try:
             results = await asyncio.wait_for(asyncio.gather(*(read_guest(r) for r in resources)),
@@ -206,17 +254,33 @@ def _is_automatic(name: str | None, automatic: set) -> bool:
     return not name or is_ip_like(name) or name in automatic
 
 
+def _short_hostname(device: Device) -> str:
+    """The hostname up to its first dot ("" without a hostname)."""
+    return (device.hostname or "").split(".")[0]
+
+
+def _devices_by_name(devices: dict) -> dict:
+    """Devices by lower-case display name and short hostname; the first device wins a shared name."""
+    by_name: dict = {}
+    for device in devices.values():
+        for name in (device.display_name, _short_hostname(device)):
+            if name:
+                by_name.setdefault(name.lower(), device)
+    return by_name
+
+
+def _automatic_device_names(device: Device, *extra: str | None) -> set:
+    """The names GravityLAN gave a device itself: its IP, hostname and short hostname, plus ``extra``."""
+    return {device.ip, device.hostname, _short_hostname(device), *extra} - {None, ""}
+
+
 def _node_devices(nodes: list[dict], devices: dict, url: str) -> dict:
     """Node name -> the dashboard device of that Proxmox node, or None.
 
     By the node's address from cluster/status; a single node without one is the API address
     itself. Failing that, by name (display name or short hostname equals the node name).
     """
-    by_name: dict = {}
-    for device in devices.values():
-        for name in (device.display_name, (device.hostname or "").split(".")[0]):
-            if name:
-                by_name.setdefault(name.lower(), device)
+    by_name = _devices_by_name(devices)
     url_host = urlsplit(url or "").hostname
     found = {}
     for node in nodes:
@@ -243,6 +307,127 @@ async def _hang_on_node(db, device: Device, host: Device | None, previous_host_i
     return True
 
 
+def _assign_owners(guests: list[Guest], devices: dict, nets, statuses: dict) -> dict[str, list[Guest]]:
+    """Address -> the guests reporting it; addresses outside the scan subnets are only marked "outside"."""
+    owners: dict[str, list[Guest]] = {}
+    for guest in guests:
+        for ip in guest.addresses:
+            if nets is not None and ip not in devices and not _in_networks(ip, nets):
+                statuses[(guest.identity, ip)] = "outside"
+            else:
+                owners.setdefault(ip, []).append(guest)
+    return owners
+
+
+def _split_conflicts(owners: dict[str, list[Guest]], statuses: dict) -> tuple[dict[str, dict], list[dict]]:
+    """The address -> guest mapping, leaving out (and listing) addresses that two guests report."""
+    conflicts = []
+    mapping: dict[str, dict] = {}
+    for ip, owned_by in owners.items():
+        if len({g.identity for g in owned_by}) > 1:
+            conflicts.append({"ip": ip, "guests": sorted({g.name for g in owned_by})})
+            for g in owned_by:
+                statuses[(g.identity, ip)] = "conflict"
+        else:
+            mapping[ip] = {"name": owned_by[0].name, "guest": owned_by[0].identity, "node": owned_by[0].node}
+    return mapping, conflicts
+
+
+def _previous_entry(previous: dict, ip: str) -> dict:
+    """The last sync's inventory entry for an address ({} when there is none)."""
+    entry = previous.get(ip)
+    return entry if isinstance(entry, dict) else {}
+
+
+async def _rename_device(db, device: Device, name: str, old_name: str | None) -> bool:
+    """Give the device the guest name unless a person chose its display name; True when renamed."""
+    automatic = _automatic_device_names(device, old_name)
+    if device.display_name == name or not _is_automatic(device.display_name, automatic):
+        return False
+    # Explicit last_seen suppresses the onupdate timestamp: a name from Proxmox
+    # is not evidence that the address answered.
+    await db.execute(update(Device).where(Device.id == device.id).values(
+        display_name=name, last_seen=device.last_seen))
+    return True
+
+
+async def _name_discovered_host(db, discovered: dict, ip: str, name: str, old_name: str | None,
+                                device: Device | None) -> bool:
+    """Name the discovered host at the address, or create it; True when a new host was created.
+
+    custom_name stays the user's; a running guest is not marked reachable.
+    """
+    host = discovered.get(ip)
+    if host is None:
+        db.add(DiscoveredHost(ip=ip, hostname=name, is_online=False, is_monitored=device is not None))
+        return True
+    if host.hostname != name and _is_automatic(host.hostname, {old_name} - {None}):
+        await db.execute(update(DiscoveredHost).where(DiscoveredHost.id == host.id).values(
+            hostname=name, last_seen=host.last_seen))
+    return False
+
+
+@dataclass
+class _ApplyCounts:
+    renamed: int = 0
+    attached: int = 0
+
+
+async def _rename_status(db, device, name: str, old_name: str | None, counts: "_ApplyCounts") -> str:
+    """Rename a monitored device to the guest name; "host" without a device, else "device" or "renamed"."""
+    if not device:
+        return "host"
+    if await _rename_device(db, device, name, old_name):
+        counts.renamed += 1
+        return "renamed"
+    return "device"
+
+
+async def _apply_entry(db, ip: str, entry: dict, old_entry: dict, devices: dict, discovered: dict,
+                       node_devices: dict, counts: _ApplyCounts) -> str:
+    """Apply one guest address to the device and discovered host there; returns its report status."""
+    name = entry["name"]
+    old_name = old_entry.get("name") if old_entry.get("guest") == entry["guest"] else None
+    device = devices.get(ip)
+    status = await _rename_status(db, device, name, old_name, counts)
+    node_device = node_devices.get(entry["node"])
+    if node_device is not None:
+        entry["host_id"] = node_device.id  # also used when the guest is added to the dashboard later
+    if device and await _hang_on_node(db, device, node_device, old_entry.get("host_id")):
+        counts.attached += 1
+    created = await _name_discovered_host(db, discovered, ip, name, old_name, device)
+    return "new_host" if created and not device else status
+
+
+async def _save_sync(db, connection: ProxmoxIntegration, mapping: dict) -> str:
+    """Store the new inventory on the connection, commit and drop the caches; returns the sync time."""
+    now = datetime.now(timezone.utc).isoformat()
+    connection.inventory = json.dumps(mapping)
+    connection.last_sync = now
+    connection.last_error = None
+    await db.commit()
+    dashboard_cache.invalidate_all()
+    discovery_cache.invalidate()
+    topology_cache.invalidate()
+    return now
+
+
+def _node_report(nodes: list[dict], node_devices: dict) -> list[dict]:
+    """Each node with its address and the name of the dashboard device found for it."""
+    def device_name(node_name: str) -> str | None:
+        device = node_devices.get(node_name)
+        return device.display_name if device else None
+
+    return [{"name": n["name"], "ip": n.get("ip"), "device": device_name(n["name"])} for n in nodes]
+
+
+def _guest_report(guests: list[Guest], statuses: dict) -> list[dict]:
+    """Each guest, sorted by name, with the status of every address it reported."""
+    return [{"guest": g.identity, "name": g.name, "node": g.node,
+             "addresses": [{"ip": ip, "status": statuses.get((g.identity, ip), "host")} for ip in g.addresses]}
+            for g in sorted(guests, key=lambda g: g.name.lower())]
+
+
 async def apply_guests(db, connection: ProxmoxIntegration, guests: list[Guest],
                        subnets: list[str] | None = None, skipped: list[Skipped] | None = None,
                        nodes: list[dict] | None = None) -> dict:
@@ -255,91 +440,81 @@ async def apply_guests(db, connection: ProxmoxIntegration, guests: list[Guest],
     the hostname of a discovered host without a DNS name. The scanner keeps owning
     ``hostname`` and reachability (online state, last_seen).
     """
+    nodes = nodes or []
     previous = _inventory(connection)
-    nets = _networks(subnets)
     devices = {d.ip: d for d in (await db.execute(select(Device))).scalars()}
     discovered = {d.ip: d for d in (await db.execute(select(DiscoveredHost))).scalars()}
 
     statuses: dict[tuple[str, str], str] = {}  # (guest, ip) -> status for the report
-    owners: dict[str, list[Guest]] = {}
-    for guest in guests:
-        for ip in guest.addresses:
-            if nets is not None and ip not in devices and not _in_networks(ip, nets):
-                statuses[(guest.identity, ip)] = "outside"
-            else:
-                owners.setdefault(ip, []).append(guest)
+    owners = _assign_owners(guests, devices, _networks(subnets), statuses)
+    mapping, conflicts = _split_conflicts(owners, statuses)
 
-    conflicts = []
-    mapping: dict[str, dict] = {}
-    for ip, owned_by in owners.items():
-        if len({g.identity for g in owned_by}) > 1:
-            conflicts.append({"ip": ip, "guests": sorted({g.name for g in owned_by})})
-            for g in owned_by:
-                statuses[(g.identity, ip)] = "conflict"
-        else:
-            mapping[ip] = {"name": owned_by[0].name, "guest": owned_by[0].identity, "node": owned_by[0].node}
-
-    node_devices = _node_devices(nodes or [], devices, connection.url)
-    renamed = attached = 0
+    node_devices = _node_devices(nodes, devices, connection.url)
+    counts = _ApplyCounts()
     for ip, entry in mapping.items():
-        name = entry["name"]
-        old_entry = previous.get(ip) if isinstance(previous.get(ip), dict) else {}
-        old_name = old_entry.get("name") if old_entry.get("guest") == entry["guest"] else None
-        device = devices.get(ip)
-        status = "host"
-        if device:
-            status = "device"
-            automatic = {device.ip, device.hostname, (device.hostname or "").split(".")[0], old_name} - {None, ""}
-            if device.display_name != name and _is_automatic(device.display_name, automatic):
-                # Explicit last_seen suppresses the onupdate timestamp: a name from Proxmox
-                # is not evidence that the address answered.
-                await db.execute(update(Device).where(Device.id == device.id).values(
-                    display_name=name, last_seen=device.last_seen))
-                renamed += 1
-                status = "renamed"
-        node_device = node_devices.get(entry["node"])
-        if node_device is not None:
-            entry["host_id"] = node_device.id  # also used when the guest is added to the dashboard later
-        if device and await _hang_on_node(db, device, node_device, old_entry.get("host_id")):
-            attached += 1
-        host = discovered.get(ip)
-        if host is None:
-            db.add(DiscoveredHost(ip=ip, hostname=name, is_online=False, is_monitored=device is not None))
-            status = "new_host" if not device else status
-        elif host.hostname != name and _is_automatic(host.hostname, {old_name} - {None}):
-            await db.execute(update(DiscoveredHost).where(DiscoveredHost.id == host.id).values(
-                hostname=name, last_seen=host.last_seen))
-        # custom_name stays the user's; a running guest is not marked reachable
-        statuses[(entry["guest"], ip)] = status
+        statuses[(entry["guest"], ip)] = await _apply_entry(
+            db, ip, entry, _previous_entry(previous, ip), devices, discovered, node_devices, counts
+        )
 
-    now = datetime.now(timezone.utc).isoformat()
-    connection.inventory = json.dumps(mapping)
-    connection.last_sync = now
-    connection.last_error = None
-    await db.commit()
-    dashboard_cache.invalidate_all()
-    discovery_cache.invalidate()
-    topology_cache.invalidate()
+    now = await _save_sync(db, connection, mapping)
 
     global last_report
     last_report = {
         "synced_at": now,
         "subnets": subnets,
-        "nodes": [{"name": n["name"], "ip": n.get("ip"),
-                   "device": node_devices[n["name"]].display_name if node_devices.get(n["name"]) else None}
-                  for n in (nodes or [])],
-        "guests": [{"guest": g.identity, "name": g.name, "node": g.node,
-                    "addresses": [{"ip": ip, "status": statuses.get((g.identity, ip), "host")} for ip in g.addresses]}
-                   for g in sorted(guests, key=lambda g: g.name.lower())],
+        "nodes": _node_report(nodes, node_devices),
+        "guests": _guest_report(guests, statuses),
         "skipped": [{"guest": s.identity, "name": s.name, "reason": s.reason} for s in (skipped or [])],
         "conflicts": sorted(conflicts, key=lambda c: c["ip"]),
     }
     outside = sum(1 for s in statuses.values() if s == "outside")
-    return {"guests": len(guests), "addresses": len(mapping), "updated_devices": renamed,
-            "conflicts": len(conflicts), "outside": outside, "attached": attached}
+    return {"guests": len(guests), "addresses": len(mapping), "updated_devices": counts.renamed,
+            "conflicts": len(conflicts), "outside": outside, "attached": counts.attached}
 
 
 MAX_ADD_AT_ONCE = 256
+
+
+async def _checked_inventory(db, ips: list[str]) -> tuple[dict, list[str]]:
+    """The last sync's inventory and the requested addresses, refused unless all of them are in it."""
+    connection = await db.get(ProxmoxIntegration, 1)
+    if not connection or not connection.enabled:
+        raise ProxmoxError("Enable and save the Proxmox connection first.")
+    inventory = _inventory(connection)
+    wanted = list(dict.fromkeys(ips))
+    unknown = [ip for ip in wanted if ip not in inventory]
+    if unknown:
+        raise ProxmoxError(f"Not an address of the last Proxmox sync: {', '.join(unknown[:5])}")
+    return inventory, wanted
+
+
+async def _add_guest(db, ip: str, entry: dict, add_device_from_ip) -> dict | None:
+    """Create the dashboard device for one guest address; None when the dashboard refuses it."""
+    name = entry.get("name") or ip
+    try:
+        device = await add_device_from_ip(ip, db)
+    except HTTPException:
+        return None  # e.g. an IPv6 address: the dashboard takes IPv4 devices only
+    if device.display_name != name and _is_automatic(device.display_name, _automatic_device_names(device)):
+        device.display_name = name
+    host_id = entry.get("host_id")
+    if isinstance(host_id, int) and device.parent_id is None:
+        await _hang_on_node(db, device, await db.get(Device, host_id), None)
+    await db.execute(update(DiscoveredHost).where(DiscoveredHost.ip == ip).values(
+        is_monitored=True, last_seen=DiscoveredHost.last_seen))
+    await db.commit()
+    return {"ip": ip, "id": device.id, "name": device.display_name}
+
+
+def _mark_added_in_report(added: list[dict]) -> None:
+    """Show the added addresses as dashboard devices in the last sync report."""
+    if not last_report:
+        return
+    done = {a["ip"] for a in added}
+    for guest in last_report["guests"]:
+        for address in guest["addresses"]:
+            if address["ip"] in done:
+                address["status"] = "device"
 
 
 async def add_guests_to_dashboard(db, ips: list[str]) -> list[dict]:
@@ -353,42 +528,17 @@ async def add_guests_to_dashboard(db, ips: list[str]) -> list[dict]:
     from app.api.devices import add_device_from_ip
 
     async with write_lock:
-        connection = await db.get(ProxmoxIntegration, 1)
-        if not connection or not connection.enabled:
-            raise ProxmoxError("Enable and save the Proxmox connection first.")
-        inventory = _inventory(connection)
-        wanted = list(dict.fromkeys(ips))
-        unknown = [ip for ip in wanted if ip not in inventory]
-        if unknown:
-            raise ProxmoxError(f"Not an address of the last Proxmox sync: {', '.join(unknown[:5])}")
-
+        inventory, wanted = await _checked_inventory(db, ips)
         added = []
         for ip in wanted:
-            name = inventory[ip].get("name") or ip
-            try:
-                device = await add_device_from_ip(ip, db)
-            except HTTPException:
-                continue  # e.g. an IPv6 address: the dashboard takes IPv4 devices only
-            automatic = {device.ip, device.hostname, (device.hostname or "").split(".")[0]} - {None, ""}
-            if device.display_name != name and _is_automatic(device.display_name, automatic):
-                device.display_name = name
-            host_id = inventory[ip].get("host_id")
-            if isinstance(host_id, int) and device.parent_id is None:
-                await _hang_on_node(db, device, await db.get(Device, host_id), None)
-            await db.execute(update(DiscoveredHost).where(DiscoveredHost.ip == ip).values(
-                is_monitored=True, last_seen=DiscoveredHost.last_seen))
-            await db.commit()
-            added.append({"ip": ip, "id": device.id, "name": device.display_name})
+            result = await _add_guest(db, ip, inventory[ip], add_device_from_ip)
+            if result is not None:
+                added.append(result)
 
     dashboard_cache.invalidate_all()
     discovery_cache.invalidate()
     topology_cache.invalidate()
-    if last_report:
-        done = {a["ip"] for a in added}
-        for guest in last_report["guests"]:
-            for address in guest["addresses"]:
-                if address["ip"] in done:
-                    address["status"] = "device"
+    _mark_added_in_report(added)
     return added
 
 
@@ -410,6 +560,15 @@ async def _scan_subnets(db) -> list[str]:
     return await get_enabled_subnets(db) or get_auto_scan_subnets()
 
 
+async def _record_sync_error(db, target: tuple, message: str) -> None:
+    """Show the error on the connection, unless its settings changed while the sync ran."""
+    async with write_lock:
+        connection = await _reload(db)
+        if connection and _target(connection) == target:
+            connection.last_error = message
+            await db.commit()
+
+
 async def sync_proxmox(db) -> dict:
     """Read all guests and apply their names. Raises ProxmoxError with a UI-safe message."""
     async with sync_lock:
@@ -425,11 +584,7 @@ async def sync_proxmox(db) -> dict:
         except (ProxmoxError, VaultError) as exc:
             # Never expose a response body, request headers or the token in errors and logs
             message = str(exc) if isinstance(exc, ProxmoxError) else "Cannot decrypt the Proxmox token. Check the secret vault key."
-            async with write_lock:
-                connection = await _reload(db)
-                if connection and _target(connection) == target:
-                    connection.last_error = message
-                    await db.commit()
+            await _record_sync_error(db, target, message)
             raise ProxmoxError(message) from exc
 
         subnets = await _scan_subnets(db)

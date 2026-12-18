@@ -86,28 +86,35 @@ def _build_docker_container_map() -> dict:
     """
     from app.services.docker_service import docker_service
 
-    docker_container_map = {}
     if not docker_service.is_available():
-        return docker_container_map
+        return {}
     try:
-        services: dict[str, list[str]] = {}  # service name -> first IP of each container carrying it
-        for c in docker_service.get_local_containers():
-            c_name = c.get("name")
-            c_ips = c.get("ips", [])
-            if c_name and c_ips and c.get("status") == "running":
-                docker_container_map[c_name.lower()] = c_ips[0]
-                service = c.get("service")
-                if service:
-                    services.setdefault(service.lower(), []).append(c_ips[0])
-        # A service name is unique only within one Compose project, and --scale runs replicas of it:
-        # only a name that one running container answers to points at an address
-        for service, ips in services.items():
-            if len(ips) == 1:
-                docker_container_map.setdefault(service, ips[0])
-        if docker_container_map:
-            logger.info(f"Migration: Docker socket active. Found {len(docker_container_map)} running containers: {list(docker_container_map.keys())}")
+        docker_container_map = _container_address_map(docker_service.get_local_containers())
     except Exception as e:
         logger.warning(f"Migration: Could not fetch local docker containers: {e}")
+        return {}
+    if docker_container_map:
+        logger.info(f"Migration: Docker socket active. Found {len(docker_container_map)} running containers: {list(docker_container_map.keys())}")
+    return docker_container_map
+
+
+def _container_address_map(containers: list[dict]) -> dict:
+    """Lowercase container name (and unambiguous Compose service name) -> first IP, running containers only."""
+    docker_container_map = {}
+    services: dict[str, list[str]] = {}  # service name -> first IP of each container carrying it
+    for c in containers:
+        c_name = c.get("name")
+        c_ips = c.get("ips", [])
+        if not (c_name and c_ips and c.get("status") == "running"):
+            continue
+        docker_container_map[c_name.lower()] = c_ips[0]
+        if c.get("service"):
+            services.setdefault(c["service"].lower(), []).append(c_ips[0])
+    # A service name is unique only within one Compose project, and --scale runs replicas of it:
+    # only a name that one running container answers to points at an address
+    for service, ips in services.items():
+        if len(ips) == 1:
+            docker_container_map.setdefault(service, ips[0])
     return docker_container_map
 
 
