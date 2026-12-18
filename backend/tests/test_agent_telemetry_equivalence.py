@@ -234,3 +234,28 @@ def test_agents_overview_matches(seed):
     intervals = rnd.choice([None, {ids[0]: 300} if ids else {}])
     assert at.assemble_agents_overview_data(ids, devices, tokens, metrics, counts, NOW, cutoff, intervals) == \
         _old_assemble(ids, devices, tokens, metrics, counts, NOW, cutoff, intervals)
+
+
+def test_agents_overview_with_an_authorized_device_without_recent_metrics():
+    """A connected agent with no sample in the last 24 h is listed without metrics; the others still load."""
+    cutoff = NOW - timedelta(hours=24)
+    devices = {i: SimpleNamespace(id=i, hostname=f"h{i}", display_name=f"d{i}", ip=f"10.0.0.{i}") for i in (1, 2)}
+    tokens = {i: SimpleNamespace(
+        is_active=True,
+        agent_version="0.7.0", os_pretty=None, os_name="debian", os_version="12", os_codename=None, os_arch="x86_64",
+        os_kernel=None, last_seen=(NOW - timedelta(seconds=10)).replace(tzinfo=None),
+        created_at=(NOW - timedelta(days=9)).replace(tzinfo=None), pending_token=None, pending_at=None,
+    ) for i in (1, 2)}
+    metrics = [SimpleNamespace(
+        device_id=1, timestamp=(NOW - timedelta(minutes=1)).replace(tzinfo=None),
+        cpu_percent=20.0, ram_percent=40.0, temperature=None, patch_available=0, patch_security=0,
+        patch_manager=None, reboot_required=False, major_upgrade_available=None,
+    )]
+
+    agents, authorized, active, _count, avg_cpu, _avg_ram = at.assemble_agents_overview_data(
+        [1, 2], devices, tokens, metrics, {1: 1}, NOW, cutoff
+    )
+
+    assert [a.device_id for a in agents] == [1, 2]
+    assert (authorized, active) == (2, 2)
+    assert avg_cpu == 20.0

@@ -664,7 +664,7 @@ def assemble_agents_overview_data(
         device_metrics_24h: list[DeviceMetrics] = []
         m_count = 0
         if has_active_token(token):
-            device_metrics_24h = metrics_by_device[device_id]
+            device_metrics_24h = metrics_by_device.get(device_id, [])
             m_count = total_count_map.get(device_id, 0)
             totals.authorized_count += 1
             totals.total_metrics_count += m_count
