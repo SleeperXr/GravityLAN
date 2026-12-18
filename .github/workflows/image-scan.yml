@@ -1,8 +1,9 @@
 name: Image CVE scan
 
 # Scans the published images every week for vulnerabilities that already have a fix.
-# A fix in Debian or in a Python package reaches the image with the next build
-# (the Dockerfile runs apt-get upgrade), so a red run means: build a new image.
+# A Debian fix reaches the image with the next build (the Dockerfile runs apt-get upgrade).
+# Python packages are pinned: a fix there needs a version bump in backend/ (uv.lock,
+# requirements.txt for direct pins, requirements.lock.txt) before the build.
 # Findings without a fix are left out; nothing in this repo can close them.
 # The run fails on fixable HIGH or CRITICAL findings, so GitHub sends a mail.
 
@@ -33,10 +34,17 @@ jobs:
         mkdir -p "$cache"
         trivy() { docker run --rm -v "$cache:/root/.cache" "$TRIVY" "$@"; }
 
+        # Pin the tag to one digest, so the summary and the verdict describe the same image
+        docker pull --quiet "$IMAGE" > /dev/null
+        ref="$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE")"
+        echo "Scanning $ref"
+
         # Every fixable finding goes into the job summary, whatever its severity
-        trivy image --quiet --ignore-unfixed --format table --table-mode detailed "$IMAGE" > report.txt
+        trivy image --quiet --scanners vuln --ignore-unfixed --format table --table-mode detailed "$ref" > report.txt
         {
           echo "### Fixable vulnerabilities in \`$IMAGE\`"
+          echo
+          echo "\`$ref\`"
           echo
           if grep -q '│' report.txt; then
             echo '```'
@@ -48,7 +56,14 @@ jobs:
         } >> "$GITHUB_STEP_SUMMARY"
         cat report.txt
 
-        # Only fixable HIGH and CRITICAL findings fail the run
-        trivy image --quiet --skip-db-update --ignore-unfixed --severity HIGH,CRITICAL \
-          --exit-code 1 --format table "$IMAGE" > /dev/null \
-          || { echo "::error::$IMAGE has fixable HIGH/CRITICAL vulnerabilities. Build a new image to pick up the fixes."; exit 1; }
+        # Only fixable HIGH and CRITICAL findings fail the run (exit code 3); anything else is a scan error
+        status=0
+        trivy image --quiet --skip-db-update --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL \
+          --exit-code 3 --format table "$ref" > /dev/null || status=$?
+        case "$status" in
+          0) ;;
+          3) echo "::error::$IMAGE has fixable HIGH/CRITICAL vulnerabilities. Debian packages: build a new image. Python packages: raise the pin in backend/ first."
+             exit 1 ;;
+          *) echo "::error::The scan of $IMAGE failed (exit code $status); this says nothing about vulnerabilities."
+             exit "$status" ;;
+        esac
