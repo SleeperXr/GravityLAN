@@ -4,7 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-22
+
+### Fixed
+- Two monitored devices that swapped their addresses, or one that took the address another had just left (typical after a restart of the router or DHCP server), made every scan of their subnet fail with `UNIQUE constraint failed: devices.ip`: the quick scan stopped and never reached the subnets after it, and after three full scans all devices of the subnet could show as offline. The moves of one batch are now written one after the other, and when the database refuses a batch for another reason, its hosts are saved one by one, so a single one no longer costs the others their sighting.
+
 ### Security
+- The image is built anew with the current Debian packages, which fixes CVE-2026-150246 in shadow (`passwd`, `login.defs`; DSA-6714-1).
 - The frontend's test tooling resolves glob 14.0.7 instead of 13.0.6 (GHSA-3g3m-2fjr-6pw4, GHSA-qxr8-q827-836c, vulnerable 9.0.0 to 14.0.5). glob comes in only through `@vue/test-utils` → `js-beautify`, whose newest release still asks for `^13.0.6`, so an npm `overrides` entry in `frontend-vue/package.json` pins it for js-beautify alone; drop it once js-beautify allows a patched glob. It is a development dependency and never part of the image.
 
 ## [0.8.1] - 2026-11-29
