@@ -267,18 +267,51 @@ async def test_overview_from_hourly_counts_matches_the_one_from_every_row(db):
     ids = list(ages)
     from_rows = at.assemble_agents_overview_data(ids, devices, tokens, rows, {1: 5}, now, cutoff)
     latest = await at.load_latest_metrics(db, ids, since)
-    counts = await at.load_hourly_report_counts(db, tokens, cutoff)
+    counts = await at.load_hourly_report_counts(db, ids, cutoff)
 
     assert len(latest) == 4
     assert at.assemble_agents_overview_data(ids, devices, tokens, latest, {1: 5}, now, cutoff, report_counts=counts) == from_rows
 
 
-async def test_hourly_counts_for_more_new_agents_than_sqlite_nests_conditions(db):
-    now = datetime(2026, 12, 22, 18, 0, tzinfo=timezone.utc)
-    ids = range(1, 1202)
-    tokens = {i: AgentToken(device_id=i, token=f"sha256:{i}", created_at=datetime(2026, 12, 22, 12, 0)) for i in ids}
-    db.add_all([Device(id=i, ip=f"10.0.{i // 256}.{i % 256}", display_name=f"d{i}") for i in ids])
-    db.add_all([DeviceMetrics(device_id=i, timestamp=datetime(2026, 12, 22, 13, 30), cpu_percent=1, ram_percent=1) for i in ids])
+async def _overview_agent(db, now, token, times):
+    """The overview entry of device 1 with reports at ``times``."""
+    device = Device(id=1, ip="192.0.2.1", display_name="d1")
+    db.add_all([device, token])
+    db.add_all([DeviceMetrics(device_id=1, timestamp=t, cpu_percent=1, ram_percent=1) for t in times])
     await db.commit()
-    counts = await at.load_hourly_report_counts(db, tokens, now - timedelta(hours=24))
-    assert len(counts) == 1201 and all(sum(c.samples for c in v) == 1 for v in counts.values())
+    cutoff = now - timedelta(hours=24)
+    counts = await at.load_hourly_report_counts(db, [1], cutoff)
+    latest = await at.load_latest_metrics(db, [1], cutoff.replace(tzinfo=None))
+    return at.assemble_agents_overview_data([1], {1: device}, {1: token}, latest, {}, now, cutoff, report_counts=counts)[0][0]
+
+
+async def test_an_agent_update_keeps_the_coverage_of_the_last_24_hours(db):
+    """The update over SSH registers a new token; the reports sent before it still count."""
+    now = datetime(2026, 12, 22, 20, 21, 30, tzinfo=timezone.utc)
+    updated = datetime(2026, 12, 22, 20, 15)
+    token = AgentToken(device_id=1, token="sha256:new", is_active=True, created_at=updated)
+    times = [now.replace(tzinfo=None) - timedelta(seconds=30 * i) for i in range(1, 2881)]
+    agent = await _overview_agent(db, now, token, times)
+    assert agent.uptime_history == [100.0] * 24
+    assert agent.uptime_pct == 100.0
+
+
+async def test_a_first_report_in_the_second_of_the_registration_counts(db):
+    """SQLite compares times as text, where "20:21:23" is less than "20:21:23.000000"."""
+    from sqlalchemy import text
+
+    now = datetime(2026, 12, 22, 20, 21, 40, tzinfo=timezone.utc)
+    moment = datetime(2026, 12, 22, 20, 21, 23)
+    token = AgentToken(device_id=1, token="sha256:new", is_active=True, created_at=moment)
+    db.add_all([device := Device(id=1, ip="192.0.2.1", display_name="d1"), token])
+    await db.commit()
+    # As CURRENT_TIMESTAMP stores it: without fractions of a second
+    await db.execute(text("INSERT INTO device_metrics (device_id, timestamp, cpu_percent, ram_used_mb, ram_total_mb, ram_percent, patch_available, patch_security, reboot_required)"
+                          " VALUES (1, '2026-12-22 20:21:23', 1, 1, 1, 1, 0, 0, 0)"))
+    await db.commit()
+    cutoff = now - timedelta(hours=24)
+    counts = await at.load_hourly_report_counts(db, [1], cutoff)
+    agent = at.assemble_agents_overview_data([1], {1: device}, {1: token}, [], {}, now, cutoff, report_counts=counts)[0][0]
+    assert agent.uptime_history[-1] is not None
+    assert agent.uptime_pct is not None
+

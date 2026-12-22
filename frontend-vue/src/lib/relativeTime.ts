@@ -1,9 +1,10 @@
 import { formatDateTime, locale } from '@/i18n';
+import { toDate } from '@/i18n/timeZone';
 
 /** Parse an API timestamp; null when missing or not a date. */
 export function parseDate(date: string | number | Date | null | undefined): Date | null {
   if (!date) return null;
-  const d = date instanceof Date ? date : new Date(date);
+  const d = toDate(date);
   return Number.isNaN(d.getTime()) ? null : d;
 }
 

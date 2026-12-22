@@ -243,10 +243,12 @@ def test_compute_uptime_pct_below_100_with_fewer_heartbeats():
     assert agent_module._compute_uptime_pct(token, now, now - timedelta(hours=24), reports) == 50.0
 
 
-def test_compute_uptime_pct_ignores_reports_from_before_the_install():
+def test_compute_uptime_pct_starts_at_the_first_report_when_the_token_is_newer():
+    """An agent update registers a new token: the hours before it count, with the reports expected in them."""
     now = datetime.now(timezone.utc)
     created = now - timedelta(hours=1)
-    reports = [_report(created - timedelta(minutes=i + 1)) for i in range(500)] + [_report(created + timedelta(seconds=i)) for i in range(60)]
+    # 9 h before the new token at half the expected rate, then 60 of 120 in the hour since
+    reports = [_report(created - timedelta(minutes=i + 1)) for i in range(540)] + [_report(created + timedelta(seconds=i)) for i in range(60)]
     assert agent_module._compute_uptime_pct(_fake_token(created_at=created), now, now - timedelta(hours=24), reports) == 50.0
 
 
@@ -280,11 +282,9 @@ def test_compute_uptime_history_follows_the_agents_interval():
     assert _history_of(60, interval=60) == [100.0] * 24
 
 
-def test_compute_uptime_history_returns_none_before_registration_and_on_empty_buckets():
-    """Buckets before token.created_at and measurement-free buckets within runtime return None (A1)."""
-    history_with_reports = _history_of(60, born_hours_ago=2)
-    assert history_with_reports[:22] == [None] * 22
-    assert history_with_reports[22:] == [50.0, 50.0]
+def test_compute_uptime_history_keeps_the_hours_before_a_new_token_and_leaves_empty_ones_out():
+    """Hours with reports from before token.created_at (an agent update) count; hours without any are None."""
+    assert _history_of(60, born_hours_ago=2) == [50.0] * 24
 
     history_empty = _history_of(0, born_hours_ago=2)
     assert history_empty == [None] * 24

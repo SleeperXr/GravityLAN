@@ -10,7 +10,7 @@ import translationDE from '@/locales/base/de.json';
 import translationEN from '@/locales/base/en.json';
 import gravityDE from '@/locales/de.json';
 import gravityEN from '@/locales/en.json';
-import { activeTimeZone } from './timeZone';
+import { activeTimeZone, toDate } from './timeZone';
 
 export type Locale = 'de' | 'en';
 
@@ -54,7 +54,7 @@ export function formatNumber(value: number, options?: Intl.NumberFormatOptions):
 
 /** Dates and times in the chosen time zone (Settings → Language & appearance), the browser's by default. */
 export function formatDateTime(value: string | number | Date, options?: Intl.DateTimeFormatOptions): string {
-  const date = value instanceof Date ? value : new Date(value);
+  const date = toDate(value);
   const opts = options ?? { dateStyle: 'medium', timeStyle: 'short' };
   return new Intl.DateTimeFormat(locale.value === 'de' ? 'de-DE' : 'en-US', { timeZone: activeTimeZone(), ...opts }).format(date);
 }

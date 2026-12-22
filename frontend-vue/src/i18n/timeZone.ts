@@ -36,6 +36,16 @@ function stored(): string {
   }
 }
 
+/**
+ * A timestamp from the API as a Date. The database keeps UTC without a zone and some answers send it
+ * like that ("2026-12-22T20:21:23"), which the browser would read as its own local time.
+ */
+export function toDate(value: string | number | Date): Date {
+  if (value instanceof Date) return value;
+  const withoutZone = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(value);
+  return new Date(withoutZone ? `${(value as string).replace(' ', 'T')}Z` : value);
+}
+
 /** The chosen zone, '' to follow the browser. Reactive: templates re-render on a change. */
 export const timeZonePreference = ref(stored());
 

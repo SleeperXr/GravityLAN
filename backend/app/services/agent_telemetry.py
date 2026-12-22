@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import Any, Dict
 
 from fastapi import HTTPException, WebSocket
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import StaleDataError
@@ -481,19 +481,32 @@ def _metric_naive_utc(m) -> datetime:
     return ensure_utc(ts).replace(tzinfo=None) if getattr(ts, "tzinfo", None) else ts
 
 
+def _observed_since(token: AgentToken, cutoff_utc: datetime, reports: list) -> datetime:
+    """Start of the coverage window: the token's registration, or the first report if that is older.
+
+    Deploying the agent over SSH, also to update it, registers a new token. The reports sent with
+    the token before it still count, otherwise every update would empty the last 24 hours.
+    """
+    registered = ensure_utc(token.created_at) or cutoff_utc
+    first = min((_metric_naive_utc(m) for m in reports), default=None)
+    if first is not None:
+        registered = min(registered, ensure_utc(first))
+    return max(cutoff_utc, registered)
+
+
 def _compute_uptime_pct(
     token: AgentToken, now: datetime, cutoff_24h: datetime, device_metrics_24h: list, interval: int | None = None,
 ) -> float | None:
     """24h agent report coverage (%): received reports vs. expected reports in the observed window.
 
-    ``token.created_at`` marks the start of the token's registration in GravityLAN (not a verified
-    host installation timestamp). Measures reporting coverage rather than guaranteed host availability.
+    The window starts at the token's registration in GravityLAN (not a verified host installation
+    timestamp), or at the first report if that is older (see _observed_since).
+    Measures reporting coverage rather than guaranteed host availability.
     Returns ``None`` when the observation window has not started or holds zero reports.
     """
     now_utc = ensure_utc(now)
     cutoff_utc = ensure_utc(cutoff_24h)
-    agent_birth = ensure_utc(token.created_at) or cutoff_utc
-    start = max(cutoff_utc, agent_birth)
+    start = _observed_since(token, cutoff_utc, device_metrics_24h)
     end = now_utc
     if end <= start:
         return None
@@ -516,19 +529,19 @@ def _compute_uptime_history(
 ) -> list[float | None]:
     """Hourly agent report coverage over 24 one-hour buckets starting at ``cutoff_24h``.
 
-    Buckets before ``token.created_at``, future buckets at or after ``now``, and buckets without any
+    Buckets before the observed window (see _observed_since), future buckets at or after ``now``, and buckets without any
     recorded reports return ``None`` (no data) instead of synthetic 100 % or 0 % values. Partial buckets
     (registration mid-hour or a running hour ending at ``now``) scale expected reports to ``end - start``.
     """
     now_utc = ensure_utc(now)
     cutoff_utc = ensure_utc(cutoff_24h)
-    agent_birth = ensure_utc(token.created_at) or cutoff_utc
+    observed_since = _observed_since(token, cutoff_utc, device_metrics_24h)
     eff_interval = interval if (interval and interval > 0) else DEFAULT_INTERVAL
     uptime_history: list[float | None] = []
     for h in range(24):
         h_start = cutoff_utc + timedelta(hours=h)
         h_end = h_start + timedelta(hours=1)
-        start = max(h_start, agent_birth)
+        start = max(h_start, observed_since)
         end = min(h_end, now_utc)
         if end <= start:
             uptime_history.append(None)
@@ -608,52 +621,30 @@ async def load_latest_metrics(db: AsyncSession, device_ids: list[int], since: da
 
 
 async def load_hourly_report_counts(
-    db: AsyncSession, token_map: dict[int, AgentToken], cutoff_24h: datetime,
+    db: AsyncSession, device_ids: list[int], cutoff_24h: datetime,
 ) -> dict[int, list[ReportCount]]:
     """Reports per device in each of the 24 hours from ``cutoff_24h`` on, counted by the database.
 
-    Reports from before a token was registered are left out, as in _compute_uptime_pct. Loading
-    the rows instead (2,880 per agent at the default interval) blocked the event loop for up to a
-    second with 20 agents.
+    Loading the rows instead (2,880 per agent at the default interval) blocked the event loop for
+    up to a second with 20 agents.
     """
     start = ensure_utc(cutoff_24h).replace(tzinfo=None)
     edges = [start + timedelta(hours=h) for h in range(25)]
-    births = {
-        device_id: ensure_utc(token.created_at).replace(tzinfo=None)
-        for device_id, token in token_map.items() if token.created_at
-    }
-    device_ids = list(token_map)
-    counts: dict[int, list[ReportCount]] = {}
-    # In portions: SQLite allows expressions only 1,000 levels deep, and each new token adds a condition
-    for first in range(0, len(device_ids), 200):
-        counts.update(await _count_reports_per_hour(db, device_ids[first:first + 200], edges, births))
-    return counts
-
-
-async def _count_reports_per_hour(
-    db: AsyncSession, device_ids: list[int], edges: list[datetime], births: dict[int, datetime],
-) -> dict[int, list[ReportCount]]:
-    """The reports of ``device_ids`` between each two ``edges``, from the registration in ``births`` on."""
     ts = DeviceMetrics.timestamp
     hours = [
         func.sum(case((and_(ts >= edges[h], ts < edges[h + 1]), 1), else_=0)) for h in range(24)
     ]
-    registered_since = [
-        or_(DeviceMetrics.device_id != device_id, ts >= birth)
-        for device_id in device_ids if (birth := births.get(device_id)) and birth > edges[0]
-    ]
     res = await db.execute(
-        select(DeviceMetrics.device_id, *hours)
-        .where(DeviceMetrics.device_id.in_(device_ids), ts >= edges[0], ts < edges[24], *registered_since)
+        select(DeviceMetrics.device_id, func.min(ts), *hours)
+        .where(DeviceMetrics.device_id.in_(device_ids), ts >= edges[0], ts < edges[24])
         .group_by(DeviceMetrics.device_id)
     )
     return {
-        row[0]: [
-            # An hour the token was registered in only counts from then on
-            ReportCount(max(edges[h], births.get(row[0], edges[h])), int(count))
-            for h, count in enumerate(row[1:]) if count
+        device_id: [
+            # The first hour is dated by its first report, where the observed window may start
+            ReportCount(max(edges[h], first), int(count)) for h, count in enumerate(counts) if count
         ]
-        for row in res.all()
+        for device_id, first, *counts in res.all()
     }
 
 
