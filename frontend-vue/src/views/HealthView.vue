@@ -49,18 +49,26 @@ const sheetOpen = ref(false);
 const editorDevice = ref<Device | null>(null);
 const editorOpen = ref(false);
 
+/** Number of the newest request: a slow answer for the period before must not replace the current one */
+let latestLoad = 0;
+
 async function load(spinner = true) {
+  const request = ++latestLoad;
   if (spinner) loading.value = true;
   refreshing.value = true;
   try {
-    data.value = await api.getHealthOverview(period.value);
+    const overview = await api.getHealthOverview(period.value);
+    if (request !== latestLoad) return;
+    data.value = overview;
     error.value = null;
     if (selected.value) selected.value = data.value.devices.find((d) => d.id === selected.value!.id) ?? selected.value;
   } catch (err) {
-    error.value = (err as Error).message;
+    if (request === latestLoad) error.value = (err as Error).message;
   } finally {
-    loading.value = false;
-    refreshing.value = false;
+    if (request === latestLoad) {
+      loading.value = false;
+      refreshing.value = false;
+    }
   }
 }
 

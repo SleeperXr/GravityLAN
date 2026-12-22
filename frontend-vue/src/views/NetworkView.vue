@@ -84,13 +84,23 @@ const segments = computed(() => [
 /** The usage bar as layers that move with `transform`, so a changing count does not relayout the bar */
 const segmentLayers = computed(() => stackedLayers(segments.value, 254));
 
+/** Areas of all subnets are saved together, so they may only be edited once the stored ones are in */
+const areasLoaded = ref(false);
+
 async function loadAreas() {
   try {
     const settings = await api.getSettings();
     if (settings['network_groups']) areas.value = parseAreas(settings['network_groups'], prefix.value);
+    areasLoaded.value = true;
   } catch {
-    // no areas
+    // no areas; openAreas tries again
   }
+}
+
+async function openAreas() {
+  if (!areasLoaded.value) await loadAreas();
+  if (areasLoaded.value) areasOpen.value = true;
+  else showToast('error', t('common.error'), t('gv.settings.not_loaded'));
 }
 
 /** Until the user picks a subnet, open on the busiest one rather than the first (often an empty guest net). */
@@ -258,7 +268,7 @@ function openEditor(device: Device) {
         {{ t('network.zoom') }}
         <input v-model.number="zoom" type="range" min="0.5" max="2" step="0.1" class="w-24 accent-[var(--gl-accent)]" :aria-label="t('network.zoom')" />
       </label>
-      <Button data-tour="network-areas" :disabled="!prefix" @click="areasOpen = true"><LayoutGrid aria-hidden="true" /><span class="hidden sm:inline">{{ t('network.manage_areas') }}</span></Button>
+      <Button data-tour="network-areas" :disabled="!prefix" @click="openAreas"><LayoutGrid aria-hidden="true" /><span class="hidden sm:inline">{{ t('network.manage_areas') }}</span></Button>
       <Button :disabled="store.subnets.length === 0" @click="settingsOpen = true"><Settings2 aria-hidden="true" /><span class="hidden sm:inline">{{ t('network.subnet_settings') }}</span></Button>
       <Button variant="primary" :disabled="!prefix" :loading="discovery.isDiscovering" @click="discovery.runDiscovery(prefix)">
         <Radar v-if="!discovery.isDiscovering" aria-hidden="true" />{{ t('dashboard.scan') }}

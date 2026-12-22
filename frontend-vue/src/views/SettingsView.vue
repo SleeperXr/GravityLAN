@@ -4,6 +4,7 @@ import { AlertTriangle, Check, FileText } from 'lucide-vue-next';
 import { api } from '@/api/client';
 import PageHeader from '@/components/ui/PageHeader.vue';
 import Button from '@/components/ui/Button.vue';
+import ErrorState from '@/components/ui/ErrorState.vue';
 import Field from '@/components/ui/Field.vue';
 import Input from '@/components/ui/Input.vue';
 import Select from '@/components/ui/Select.vue';
@@ -25,6 +26,7 @@ import LinkTypeColorsSection from '@/components/settings/LinkTypeColorsSection.v
 import ThemePicker from '@/components/settings/ThemePicker.vue';
 import TimeZoneField from '@/components/settings/TimeZoneField.vue';
 import ToursSetting from '@/components/settings/ToursSetting.vue';
+import { apiErrorMessage } from '@/lib/apiErrors';
 import { locale, setLocale, t, type Locale } from '@/i18n';
 
 /** Settings saved together through the save bar, keyed as the backend stores them. */
@@ -48,6 +50,10 @@ const KEYS = Object.keys(DEFAULT_FORM) as (keyof SettingsForm)[];
 const form = ref<SettingsForm>({ ...DEFAULT_FORM });
 const saved = ref<SettingsForm>({ ...DEFAULT_FORM });
 const status = ref<'idle' | 'saving' | 'saved' | 'error'>('idle');
+const saveError = ref('');
+/** Why the stored settings could not be loaded; the fields then show defaults, not what is stored */
+const loadError = ref<string | null>(null);
+const loading = ref(false);
 
 function toForm(settings: Record<string, string>): SettingsForm {
   const next = { ...DEFAULT_FORM };
@@ -56,12 +62,16 @@ function toForm(settings: Record<string, string>): SettingsForm {
 }
 
 async function load() {
+  loading.value = true;
   try {
     const loaded = toForm(await api.getSettings());
     form.value = { ...loaded };
     saved.value = loaded;
-  } catch {
-    // stays on defaults
+    loadError.value = null;
+  } catch (err) {
+    loadError.value = apiErrorMessage(err);
+  } finally {
+    loading.value = false;
   }
 }
 onMounted(load);
@@ -70,13 +80,17 @@ const isDirty = computed(() => KEYS.some((key) => form.value[key] !== saved.valu
 
 async function save() {
   status.value = 'saving';
+  // Only what was changed here: the other fields may be out of date (another browser, a failed load)
+  const changed = Object.fromEntries(KEYS.filter((key) => form.value[key] !== saved.value[key]).map((key) => [key, form.value[key]]));
   try {
-    await api.updateSettings(form.value);
+    await api.updateSettings(changed);
+    saved.value = { ...form.value };
     localStorage.setItem('gravitylan_start_page', form.value['ui.start_page']);
     await load();
     status.value = 'saved';
     window.setTimeout(() => status.value === 'saved' && (status.value = 'idle'), 3000);
-  } catch {
+  } catch (err) {
+    saveError.value = apiErrorMessage(err);
     status.value = 'error';
   }
 }
@@ -128,7 +142,9 @@ const languages: { value: Locale; key: string }[] = [
       </nav>
 
       <div class="min-w-0 space-y-5">
-        <SettingsSection id="scan" :title="t('settings.section_scan')" :description="t('settings.section_scan_desc')">
+        <ErrorState v-if="loadError" :title="t('gv.settings.load_failed')" :message="loadError" :retrying="loading" @retry="load" />
+
+        <SettingsSection v-if="!loadError" id="scan" :title="t('settings.section_scan')" :description="t('settings.section_scan_desc')">
           <div class="grid gap-4 md:grid-cols-2">
             <UnitField v-model="form.scan_interval" :label="t('settings.scan_interval_label')" :hint="t('settings.scan_interval_hint')" :unit="t('settings.unit_minutes')" />
             <UnitField v-model="form.quick_scan_interval" :label="t('settings.quick_scan_label')" :hint="t('settings.quick_scan_hint')" :unit="t('settings.unit_seconds')" />
@@ -146,7 +162,7 @@ const languages: { value: Locale; key: string }[] = [
         <SubnetsSection />
         <ProxmoxSection />
 
-        <SettingsSection id="system" :title="t('settings.section_system')" :description="t('settings.section_system_desc')">
+        <SettingsSection v-if="!loadError" id="system" :title="t('settings.section_system')" :description="t('settings.section_system_desc')">
           <div class="grid gap-4 md:grid-cols-3">
             <UnitField v-model="form.history_retention_days" :label="t('settings.retention_label')" :hint="t('settings.retention_hint')" :unit="t('settings.unit_days')" />
             <UnitField v-model="form['security.stepup_minutes']" :label="t('gv.stepup.setting_label')" :hint="t('gv.stepup.setting_hint')" :unit="t('settings.unit_minutes')" :min="1" :max="60" />
@@ -244,10 +260,10 @@ const languages: { value: Locale; key: string }[] = [
       >
         <span role="status" class="flex min-w-0 flex-1 items-center gap-2 text-sm">
           <template v-if="status === 'saved'"><Check class="size-4 text-accent-text" aria-hidden="true" />{{ t('settings.save_success') }}</template>
-          <template v-else-if="status === 'error'"><AlertTriangle class="size-4 text-danger-text" aria-hidden="true" />{{ t('settings.save_error') }}</template>
+          <template v-else-if="status === 'error'"><AlertTriangle class="size-4 text-danger-text" aria-hidden="true" />{{ t('settings.save_error') }} {{ saveError }}</template>
           <template v-else><span class="size-2 rounded-full bg-warn" aria-hidden="true" />{{ t('settings.unsaved_changes') }}</template>
         </span>
-        <template v-if="isDirty">
+        <template v-if="isDirty && !loadError">
           <Button size="sm" variant="ghost" :disabled="status === 'saving'" @click="discard">{{ t('settings.discard') }}</Button>
           <Button size="sm" variant="primary" :loading="status === 'saving'" @click="save"><Check v-if="status !== 'saving'" aria-hidden="true" />{{ t('common.save') }}</Button>
         </template>
