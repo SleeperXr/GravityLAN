@@ -30,6 +30,7 @@ from app.scanner.dashboard import run_dashboard_scan
 from app.scanner.subnets import get_scan_subnets, scan_target_ips
 from app.scanner.sync import sync_host_to_db
 from app.services.cache_service import discovery_cache
+from app.services.stream_revocation import close_if_revoked
 from app.scanner.utils import get_local_subnets
 from app.scanner.port_scanner import nmap_scan, scan_ports
 from app.scanner.discovery import ScanCancelled, discover_hosts_simple
@@ -478,6 +479,8 @@ async def scan_websocket(websocket: WebSocket) -> None:
     """WebSocket endpoint for real-time scan progress updates with authentication."""
     await websocket.accept()
     await state.add_client(websocket)
+    if await close_if_revoked(websocket, lambda: state.ws_clients.remove(websocket)):
+        return
     try:
         while True:
             await websocket.receive_text()

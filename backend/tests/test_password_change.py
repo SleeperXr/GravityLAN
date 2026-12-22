@@ -200,3 +200,46 @@ async def test_open_connections_of_other_sessions_are_closed(client, logged_in, 
         for log, scan, _ in (own, foreign, by_token):
             log_handler.unsubscribe(log)
             await scan_state.remove_client(scan)
+
+
+@pytest.mark.asyncio
+async def test_connections_that_register_just_after_the_change_are_closed_too(logged_in, monkeypatch):
+    """Let in before the password change, registered after it: the clean-up did not see them."""
+    from app.api.agent import agent_websocket
+    from app.api.scanner import scan_websocket, state as scan_state
+    from app.main import logs_websocket
+    from app.services import ssh_terminal
+    from app.services.agent_telemetry import _ws_subscribers
+    from app.services.log_streamer import log_handler
+
+    other = session_store.create_session()
+    session_store.delete_all_except(logged_in)
+    assert session_store.was_revoked(other) and not session_store.was_revoked(logged_in) and not session_store.was_revoked(None)
+
+    class Late(_Stream):
+        async def accept(self):
+            pass
+
+        async def receive_text(self):
+            raise AssertionError("the stream was served")
+
+    log, scan, metric = (Late(other) for _ in range(3))
+    await logs_websocket(log)
+    await scan_websocket(scan)
+    await agent_websocket(metric, 7)
+    assert [s.closed_with for s in (log, scan, metric)] == [4003] * 3
+    assert log not in log_handler.subscribers and scan not in scan_state.ws_clients and not _ws_subscribers.pop(7)
+
+    class Terminal(Late):
+        sent = ""
+
+        async def send_text(self, text):
+            self.sent += text
+
+    def connect(self):
+        raise AssertionError("connected")
+
+    monkeypatch.setattr(ssh_terminal.TerminalSession, "connect", connect)
+    terminal = Terminal(other)
+    await ssh_terminal.run_terminal(terminal, None)
+    assert "password was changed" in terminal.sent

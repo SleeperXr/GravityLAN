@@ -341,6 +341,24 @@ def test_patch_metrics_dnf(agent_mod):
     assert result["patch_security"] == 1
 
 
+def test_a_reboot_check_without_an_answer_keeps_the_last_one(agent_mod):
+    answers = [SimpleNamespace(returncode=1, stdout=b""), agent_mod.subprocess.TimeoutExpired("needs-restarting", 30),
+               SimpleNamespace(returncode=0, stdout=b"")]
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] != "needs-restarting":
+            return SimpleNamespace(returncode=0, stdout=b"")
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    with patch.object(agent_mod.subprocess, "run", fake_run), \
+         patch.object(agent_mod.shutil, "which", lambda name: name if name in ("dnf", "needs-restarting") else None):
+        patches = agent_mod.PatchMetrics(cache_ttl=0)
+        assert [patches.collect(_make_config(agent_mod))["reboot_required"] for _ in range(3)] == [True, True, False]
+
+
 def test_patch_metrics_unknown_manager(agent_mod):
 
     fake_shutil = SimpleNamespace(which=lambda name: None)
@@ -554,7 +572,7 @@ def test_disk_metrics_statvfs_fallback(agent_mod, monkeypatch):
             f_files=1000,
             f_bavail=8 * 1024**3 // 4096,
         ),
-        stat=lambda p: SimpleNamespace(st_dev=1),
+        path=SimpleNamespace(realpath=str), stat=lambda p: SimpleNamespace(st_dev=1),
         getenv=agent_mod.os.getenv,
     )
     monkeypatch.setattr(agent_mod, "os", fake_os)
@@ -591,9 +609,9 @@ def _fake_disks(agent_mod, monkeypatch, disks):
                                f_bavail=1_000_000 * (100 - disks[path][1]) // 100)
 
     monkeypatch.setattr(agent_mod, "_collect_zfs_stats", lambda: {})
-    monkeypatch.setattr(agent_mod, "_btrfs_sources", dict)
+    monkeypatch.setattr(agent_mod, "_mount_sources", dict)
     monkeypatch.setattr(agent_mod, "os", SimpleNamespace(
-        statvfs=statvfs, stat=lambda path: SimpleNamespace(st_dev=disks[path][0]), getenv=agent_mod.os.getenv,
+        statvfs=statvfs, path=SimpleNamespace(realpath=str), stat=lambda path: SimpleNamespace(st_dev=disks[path][0]), getenv=agent_mod.os.getenv,
     ))
     config = _make_config(agent_mod)
     config.disk_paths = list(disks)
@@ -610,14 +628,17 @@ def test_a_second_mount_of_one_filesystem_is_reported_once(agent_mod, monkeypatc
     assert _fake_disks(agent_mod, monkeypatch, disks) == [("/", 5.0), ("/data", 50.0)]
 
 
-def test_btrfs_subvolumes_are_one_filesystem(agent_mod, monkeypatch):
+def test_btrfs_subvolumes_and_directories_are_one_filesystem(agent_mod, monkeypatch):
+    devices = {"/": 40, "/home": 41, "/var": 40, "/srv/sub": 42, "/data": 8, "/mnt/my disk": 50, "/link": 41}
     monkeypatch.setattr(agent_mod, "_statvfs_with_timeout", lambda path: (
-        SimpleNamespace(f_blocks=100, f_frsize=4096, f_bavail=50), {"/": 40, "/home": 41}[path]
+        SimpleNamespace(f_blocks=100, f_frsize=4096, f_bavail=50), devices[path], {"/link": "/home/me"}.get(path, path)
     ))
-    seen = set()
-    sources = {"/": "/dev/sda2", "/home": "/dev/sda2"}
-    assert agent_mod._path_usage("/", {}, seen, sources) is not None
-    assert agent_mod._path_usage("/home", {}, seen, sources) is None
+    mounts = ("/dev/sda2 / btrfs rw 0 0\n/dev/sda2 /home btrfs rw 0 0\n/dev/sdb1 /data ext4 rw 0 0\n"
+              "/dev/sdc1 /mnt/my\\040disk btrfs rw 0 0\n")
+    monkeypatch.setattr("builtins.open", mock_open(read_data=mounts))
+    seen, sources = set(), agent_mod._mount_sources()
+    reported = [p for p in devices if agent_mod._path_usage(p, {}, seen, sources) is not None]
+    assert reported == ["/", "/data", "/mnt/my disk"]
 
 
 def test_ram_disks_are_not_discovered_as_disks(agent_mod, monkeypatch):
@@ -639,9 +660,9 @@ def test_a_hanging_share_is_skipped_until_it_answers_again(agent_mod, monkeypatc
     monkeypatch.setattr(agent_mod, "DISK_TIMEOUT_SECONDS", 0.1)
     monkeypatch.setattr(agent_mod, "_hanging_paths", {})
     monkeypatch.setattr(agent_mod, "_collect_zfs_stats", lambda: {})
-    monkeypatch.setattr(agent_mod, "_btrfs_sources", dict)
+    monkeypatch.setattr(agent_mod, "_mount_sources", dict)
     monkeypatch.setattr(agent_mod, "os", SimpleNamespace(
-        statvfs=statvfs, stat=lambda path: SimpleNamespace(st_dev=path), getenv=agent_mod.os.getenv,
+        statvfs=statvfs, path=SimpleNamespace(realpath=str), stat=lambda path: SimpleNamespace(st_dev=path), getenv=agent_mod.os.getenv,
     ))
     config = _make_config(agent_mod)
     config.disk_paths = ["/", "/mnt/share"]
@@ -756,7 +777,7 @@ def test_orchestrator_collect_all(agent_mod, monkeypatch):
             f_files=1000,
             f_bavail=8 * 1024**3 // 4096,
         ),
-        stat=lambda p: SimpleNamespace(st_dev=1),
+        path=SimpleNamespace(realpath=str), stat=lambda p: SimpleNamespace(st_dev=1),
         getenv=agent_mod.os.getenv,
     )
     monkeypatch.setattr(agent_mod, "os", fake_os)

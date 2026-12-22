@@ -61,7 +61,8 @@ class ScanSlot:
             if kind != REQUESTED or self._kind != SCHEDULED:
                 return None
             logger.info("Scan slot: stopping the scheduled scan for a requested one")
-            self._cancel.preempted = True
+            # A scan the Stop button ended already stays a stopped one
+            self._cancel.preempted = not self._cancel.is_set()
             self._cancel.set()
             released = self._released
         try:
@@ -86,6 +87,7 @@ class ScanSlot:
         """Stop the scan that holds the slot; False when none does."""
         if self._cancel is None:
             return False
+        self._cancel.preempted = False  # Stop wins over a requested scan that is taking the place
         self._cancel.set()
         return True
 

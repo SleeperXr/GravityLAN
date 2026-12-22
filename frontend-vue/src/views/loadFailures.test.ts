@@ -62,7 +62,44 @@ describe('settings page', () => {
   });
 });
 
+describe('settings page, edits during a save', () => {
+  it('keeps what was typed meanwhile as unsaved', async () => {
+    api.getSettings.mockResolvedValueOnce({ scan_interval: '60' }).mockRejectedValueOnce(new Error('503'));
+    const wrapper = await open(SettingsView);
+    const vm = wrapper.vm as unknown as { form: Record<string, string>; save: () => Promise<void>; load: () => Promise<void>; isDirty: boolean };
+    let stored: () => void = () => {};
+    api.updateSettings.mockReturnValueOnce(new Promise<void>((resolve) => (stored = resolve)));
+    vm.form.scan_interval = '30';
+    const saving = vm.save();
+    vm.form['dns.server'] = '192.0.2.1';
+    stored();
+    await saving;
+    expect(api.updateSettings).toHaveBeenCalledWith({ scan_interval: '30' });
+    expect(vm.isDirty).toBe(true);
+
+    api.getSettings.mockResolvedValue({ scan_interval: '30' });
+    await vm.load();
+    expect(vm.form).toMatchObject({ scan_interval: '30', 'dns.server': '192.0.2.1' });
+    expect(vm.isDirty).toBe(true);
+    wrapper.unmount();
+  });
+});
+
 describe('network page', () => {
+  it('asks for the areas once, however often the button is pressed', async () => {
+    let answer: (value: unknown) => void = () => {};
+    api.getSettings.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const wrapper = await open(NetworkView);
+    const vm = wrapper.vm as unknown as { areasOpen: boolean; openAreas: () => Promise<void> };
+    const asked = api.getSettings.mock.calls.length;
+    const clicks = [vm.openAreas(), vm.openAreas()];
+    expect(api.getSettings).toHaveBeenCalledTimes(asked);
+    answer({});
+    await Promise.all(clicks);
+    expect(vm.areasOpen).toBe(true);
+    wrapper.unmount();
+  });
+
   it('opens the area editor only once the stored areas are in', async () => {
     api.getSettings.mockRejectedValue(new Error('503'));
     const wrapper = await open(NetworkView);
@@ -78,6 +115,19 @@ describe('network page', () => {
 });
 
 describe('health page', () => {
+  it('waits for an answer that takes longer than the refresh interval', async () => {
+    vi.useFakeTimers();
+    try {
+      api.getHealthOverview.mockReset().mockReturnValue(new Promise(() => {}));
+      const wrapper = await open(HealthView);
+      await vi.advanceTimersByTimeAsync(95_000);
+      expect(api.getHealthOverview).toHaveBeenCalledTimes(1);
+      wrapper.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('ignores a slow answer for the period chosen before', async () => {
     const answer: Record<string, (value: unknown) => void> = {};
     api.getHealthOverview.mockImplementation((period: string) => new Promise((resolve) => (answer[period] = resolve)));

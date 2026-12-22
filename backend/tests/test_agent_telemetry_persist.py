@@ -271,3 +271,14 @@ async def test_overview_from_hourly_counts_matches_the_one_from_every_row(db):
 
     assert len(latest) == 4
     assert at.assemble_agents_overview_data(ids, devices, tokens, latest, {1: 5}, now, cutoff, report_counts=counts) == from_rows
+
+
+async def test_hourly_counts_for_more_new_agents_than_sqlite_nests_conditions(db):
+    now = datetime(2026, 12, 22, 18, 0, tzinfo=timezone.utc)
+    ids = range(1, 1202)
+    tokens = {i: AgentToken(device_id=i, token=f"sha256:{i}", created_at=datetime(2026, 12, 22, 12, 0)) for i in ids}
+    db.add_all([Device(id=i, ip=f"10.0.{i // 256}.{i % 256}", display_name=f"d{i}") for i in ids])
+    db.add_all([DeviceMetrics(device_id=i, timestamp=datetime(2026, 12, 22, 13, 30), cpu_percent=1, ram_percent=1) for i in ids])
+    await db.commit()
+    counts = await at.load_hourly_report_counts(db, tokens, now - timedelta(hours=24))
+    assert len(counts) == 1201 and all(sum(c.samples for c in v) == 1 for v in counts.values())

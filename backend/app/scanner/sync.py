@@ -4,6 +4,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -343,65 +344,90 @@ async def _sync_batch_with_retry(
     raise OperationalError("sync_hosts_batch", None, Exception("database is locked"))
 
 
-async def _sync_hosts_singly(hosts: list[dict]) -> tuple[bool, list, list]:
-    """Save each host in a transaction of its own; returns (any saved, results, pending webhooks).
+@dataclass
+class _Saved:
+    """What a batch left in the database."""
+
+    hosts: list[dict] = field(default_factory=list)
+    results: list = field(default_factory=list)
+    webhooks: list = field(default_factory=list)
+    error: Exception | None = None  # what ended a one-by-one run early; the hosts before it are saved
+
+
+async def _sync_hosts_singly(hosts: list[dict]) -> _Saved:
+    """Save each host in a transaction of its own.
 
     The fallback for a batch the database refused: one host that breaks a constraint must not
     cost the others their sighting, or the whole subnet counts as missed.
     """
     batch_macs = collect_usable_macs_by_ip(hosts)
-    any_saved, results, webhooks = False, [], []
+    saved = _Saved()
     for position, host in enumerate(hosts, start=1):
         try:
-            committed, saved, ctx = await _sync_batch_with_retry([host], batch_macs)
+            committed, results, ctx = await _sync_batch_with_retry([host], batch_macs)
         except (IntegrityError, PendingRollbackError) as e:
             logger.error(
                 "Sync: Failed to save host %d of %d (%s); it was skipped", position, len(hosts), type(e).__name__
             )
             continue
+        except Exception as e:
+            saved.error = e  # raised by sync_hosts_batch once the saved hosts are announced
+            break
         if committed:
-            any_saved = True
-            results.extend(saved)
-            webhooks.extend(ctx.pending_webhooks)
-    return any_saved, results, webhooks
+            saved.webhooks.extend(ctx.pending_webhooks)
+            if results:
+                saved.hosts.append(host)
+                saved.results.extend(results)
+    return saved
 
 
-async def _save_hosts(hosts: list[dict]) -> tuple[bool, list, list]:
+async def _save_hosts(hosts: list[dict]) -> _Saved:
     """Save ``hosts`` as one batch, or one by one when the batch breaks a constraint."""
     try:
         committed, results, ctx = await _sync_batch_with_retry(hosts)
     except (IntegrityError, PendingRollbackError) as e:
         logger.warning("Sync: batch of %d host(s) refused (%s), saving them one by one", len(hosts), type(e).__name__)
         return await _sync_hosts_singly(hosts)
-    return committed, results, ctx.pending_webhooks
+    if not committed:
+        # Stale data rolled the batch back: its records were not saved (and are expired), so none are returned
+        return _Saved()
+    return _Saved(hosts=hosts if results else [], results=results, webhooks=ctx.pending_webhooks)
 
 
-async def sync_hosts_batch(hosts: list[dict], is_planner_scan: bool = True, should_invalidate_cache: bool = True):
+async def sync_hosts_batch(
+    hosts: list[dict],
+    is_planner_scan: bool = True,
+    should_invalidate_cache: bool = True,
+    on_saved: Callable[[list[dict]], None] | None = None,
+):
     """
     Synchronizes multiple hosts in a single database transaction.
     Significantly reduces I/O pressure and prevents 'Database is locked' errors.
+
+    ``on_saved`` gets the hosts that are in the database now; those it was refused for are left out.
     """
     if not hosts:
         return []
 
-    committed, results, pending_webhooks = await _save_hosts(hosts)
-    if not committed:
-        # Stale data rolled the batch back: its records were not saved (and are expired), so none are returned
-        return []
+    saved = await _save_hosts(hosts)
+    if on_saved and saved.hosts:
+        on_saved(saved.hosts)
 
-    if pending_webhooks:
+    if saved.webhooks:
         from app.services.webhook_service import trigger_webhooks
-        for event_type, data in pending_webhooks:
+        for event_type, data in saved.webhooks:
             await trigger_webhooks(event_type=event_type, data=data)
 
-    if should_invalidate_cache:
+    if should_invalidate_cache and saved.results:
         discovery_cache.invalidate()
         # Only invalidate dashboard/topology if a device was actually updated/matched
         # For performance, we could be more selective, but this is safer for now.
         dashboard_cache.invalidate_all()
         topology_cache.invalidate()
 
-    return results
+    if saved.error:
+        raise saved.error
+    return saved.results
 
 
 def _mac_equals(model, mac: str):

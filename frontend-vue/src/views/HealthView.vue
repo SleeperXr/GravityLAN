@@ -78,7 +78,10 @@ watch(
   () => {
     void load(true);
     window.clearInterval(timer);
-    timer = window.setInterval(() => void load(false), 30000);
+    timer = window.setInterval(() => {
+      // An answer that takes longer than the interval is waited for, not replaced by the next request
+      if (!refreshing.value) void load(false);
+    }, 30000);
   },
   { immediate: true },
 );

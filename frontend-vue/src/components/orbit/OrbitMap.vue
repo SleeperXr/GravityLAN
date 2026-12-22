@@ -392,6 +392,7 @@ function onCanvasDoubleClick() {
 /**
  * The first change makes the arrangement the user's own: save every position as shown (so
  * nothing jumps back to an old saved spot) and remember that the orbit is custom from now on.
+ * Rejects when the stored settings cannot be loaded; nothing is saved then.
  */
 async function ensureCustom() {
   if (appearance.orbitCustom) return;
@@ -399,7 +400,8 @@ async function ensureCustom() {
   if (!appearance.ready) {
     // Whether the map has an arrangement of its own is not known yet; the automatic layout must not replace it
     await appearance.load();
-    if (!appearance.ready || appearance.orbitCustom) return;
+    if (!appearance.ready) throw new Error(t('gv.settings.not_loaded'));
+    if (appearance.orbitCustom) return;
   }
   await Promise.all(
     [...shown].map(([id, p]) => {
@@ -417,7 +419,7 @@ async function ensureCustom() {
 function freezeLayout() {
   if (appearance.orbitCustom) return;
   localPositions.value = new Map(positions.value);
-  void ensureCustom();
+  ensureCustom().catch((err: Error) => showToast('error', t('notifications.save_failed'), err.message));
 }
 
 function onBodyPointerDown(body: OrbitBody, e: PointerEvent) {

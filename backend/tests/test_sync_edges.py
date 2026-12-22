@@ -591,3 +591,32 @@ async def test_a_host_the_database_refuses_does_not_cost_the_others_their_sighti
     assert [c.kwargs["data"]["ip"] for c in hooks.await_args_list] == ["192.0.2.91", "192.0.2.93"]
     assert "Failed to save host 2 of 3 (IntegrityError)" in caplog.text
     assert "192.0.2.92" not in caplog.text
+
+
+async def test_hosts_saved_before_a_lock_are_announced_and_only_they_count_as_saved(db):
+    """One by one: the second host is refused, the fourth meets a locked database, the fifth is never reached."""
+    real = sync._sync_batch_once
+
+    async def once(hosts, batch_macs=None):
+        ips = [h["ip"] for h in hosts]
+        if len(hosts) > 1 or ips == ["192.0.2.92"]:
+            raise sync.IntegrityError("insert", None, Exception("constraint"))
+        if ips == ["192.0.2.94"]:
+            raise sync.OperationalError("insert", None, Exception("database is locked"))
+        return await real(hosts, batch_macs)
+
+    new_session = async_sessionmaker(db.bind, expire_on_commit=False, autoflush=False)
+    hooks, saved = AsyncMock(), []
+    with patch("app.scanner.sync.async_session", new=new_session), \
+            patch("app.scanner.sync.detect_default_gateways", return_value=[]), \
+            patch("app.scanner.sync._sync_batch_once", new=once), \
+            patch("app.scanner.sync.asyncio.sleep", new=AsyncMock()), \
+            patch("app.scanner.sync.is_initial_inventory", new=AsyncMock(return_value=False)), \
+            patch("app.services.webhook_service.trigger_webhooks", new=hooks):
+        with pytest.raises(sync.OperationalError):
+            await sync_hosts_batch(
+                [{"ip": f"192.0.2.9{n}", "mac": f"00:11:22:33:55:0{n}"} for n in range(1, 6)], on_saved=saved.extend,
+            )
+
+    assert [h["ip"] for h in saved] == ["192.0.2.91", "192.0.2.93"]
+    assert [c.kwargs["data"]["ip"] for c in hooks.await_args_list] == ["192.0.2.91", "192.0.2.93"]

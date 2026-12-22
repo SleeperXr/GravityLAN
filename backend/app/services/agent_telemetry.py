@@ -682,17 +682,29 @@ async def load_hourly_report_counts(
         device_id: ensure_utc(token.created_at).replace(tzinfo=None)
         for device_id, token in token_map.items() if token.created_at
     }
+    device_ids = list(token_map)
+    counts: dict[int, list[ReportCount]] = {}
+    # In portions: SQLite allows expressions only 1,000 levels deep, and each new token adds a condition
+    for first in range(0, len(device_ids), 200):
+        counts.update(await _count_reports_per_hour(db, device_ids[first:first + 200], edges, births))
+    return counts
+
+
+async def _count_reports_per_hour(
+    db: AsyncSession, device_ids: list[int], edges: list[datetime], births: dict[int, datetime],
+) -> dict[int, list[ReportCount]]:
+    """The reports of ``device_ids`` between each two ``edges``, from the registration in ``births`` on."""
     ts = DeviceMetrics.timestamp
     hours = [
         func.sum(case((and_(ts >= edges[h], ts < edges[h + 1]), 1), else_=0)) for h in range(24)
     ]
     registered_since = [
         or_(DeviceMetrics.device_id != device_id, ts >= birth)
-        for device_id, birth in births.items() if birth > start
+        for device_id in device_ids if (birth := births.get(device_id)) and birth > edges[0]
     ]
     res = await db.execute(
         select(DeviceMetrics.device_id, *hours)
-        .where(DeviceMetrics.device_id.in_(list(token_map)), ts >= start, ts < edges[24], *registered_since)
+        .where(DeviceMetrics.device_id.in_(device_ids), ts >= edges[0], ts < edges[24], *registered_since)
         .group_by(DeviceMetrics.device_id)
     )
     return {

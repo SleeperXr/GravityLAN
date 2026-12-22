@@ -197,3 +197,19 @@ async def test_finish_frees_the_slot_of_its_own_scan_even_after_a_new_start_took
     await scanner.state.finish(mine)
     assert _fresh_scan_slot.kind is None
     assert await scanner.state.get_active() is False
+
+
+@pytest.mark.parametrize("stop_first", [True, False])
+async def test_stop_wins_over_a_requested_scan_that_takes_the_place(stop_first):
+    """Only a scan that made way is tried again soon, not one the user stopped meanwhile."""
+    slot = ScanSlot()
+    held = await slot.try_acquire(SCHEDULED)
+    if stop_first:
+        slot.cancel()
+    takeover = asyncio.create_task(slot.try_acquire(REQUESTED))
+    await asyncio.sleep(0)
+    assert held.preempted is not stop_first
+    slot.cancel()
+    assert held.is_set() and not held.preempted
+    await slot.release(held)
+    assert await takeover is not None
