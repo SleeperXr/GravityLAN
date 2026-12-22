@@ -121,3 +121,82 @@ def test_delete_all_except_keeps_one_session():
     assert ended >= 2
     assert session_store.get_session(keep) is not None
     assert all(session_store.get_session(s) is None for s in others)
+
+
+@pytest.mark.asyncio
+async def test_wrong_current_passwords_are_limited(client, db, logged_in):
+    async def change(current):
+        return await client.post("/api/auth/password", json={"current_password": current, "new_password": NEW})
+
+    assert [(await change("wrong")).status_code for _ in range(5)] == [400] * 5
+    blocked = await change(OLD)
+    assert blocked.status_code == 429
+    assert int(blocked.headers["Retry-After"]) > 0
+    assert verify_password(OLD, await _stored_hash(db))
+
+
+@pytest.mark.asyncio
+async def test_a_correct_password_clears_the_count(client, logged_in):
+    for current, new in (("wrong", NEW), (OLD, NEW), ("wrong", OLD), ("wrong", OLD), ("wrong", OLD), ("wrong", OLD)):
+        await client.post("/api/auth/password", json={"current_password": current, "new_password": new})
+    res = await client.post("/api/auth/password", json={"current_password": NEW, "new_password": OLD})
+    assert res.status_code == 200
+
+
+class _Stream:
+    def __init__(self, session: str | None):
+        self.cookies = {"gravitylan_token": session} if session else {}
+        self.closed_with = None
+
+    async def close(self, code=1000, reason=None):
+        self.closed_with = code
+
+    async def send_text(self, text):
+        pass
+
+    async def send_json(self, data):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_open_connections_of_other_sessions_are_closed(client, logged_in, monkeypatch):
+    from app.api import ssh
+    from app.api.scanner import state as scan_state
+    from app.services import ssh_terminal
+    from app.services.agent_telemetry import _ws_subscribers
+    from app.services.log_streamer import log_handler
+
+    other = session_store.create_session(user_agent="phone")
+    own, foreign, by_token = ([_Stream(s) for _ in range(3)] for s in (logged_in, other, None))
+    for log, scan, metric in (own, foreign, by_token):
+        log_handler.subscribe(log)
+        await scan_state.add_client(scan)
+    monkeypatch.setitem(_ws_subscribers, 7, {own[2], foreign[2], by_token[2]})
+    monkeypatch.setitem(_ws_subscribers, 8, {foreign[2]})
+    closed = []
+
+    class Terminal:
+        def __init__(self, name):
+            self.close = lambda: closed.append(name)
+
+    terminals = {name: Terminal(name) for name in ("own", "foreign", "unknown")}
+    monkeypatch.setattr(ssh_terminal, "_active_sessions", set(terminals.values()))
+    monkeypatch.setattr(ssh_terminal, "_session_owners", {
+        terminals["own"]: logged_in, terminals["foreign"]: other, terminals["unknown"]: None,
+    })
+    monkeypatch.setattr(ssh, "_tickets", {"pending": object()})
+
+    try:
+        res = await client.post("/api/auth/password", json={"current_password": OLD, "new_password": NEW})
+        assert res.status_code == 200, res.text
+
+        assert [s.closed_with for s in foreign] == [4003] * 3
+        assert [s.closed_with for s in own + by_token] == [None] * 6
+        assert _ws_subscribers[7] == {own[2], by_token[2]} and 8 not in _ws_subscribers
+        assert foreign[0] not in log_handler.subscribers and foreign[1] not in scan_state.ws_clients
+        assert sorted(closed) == ["foreign", "unknown"]
+        assert ssh._tickets == {}
+    finally:
+        for log, scan, _ in (own, foreign, by_token):
+            log_handler.unsubscribe(log)
+            await scan_state.remove_client(scan)

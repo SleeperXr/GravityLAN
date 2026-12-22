@@ -71,7 +71,7 @@ check a credential of their own, named under *Notes*.
 | POST | `/api/auth/logout` | public | public | public | - | always | Ends the session of the cookie it is sent with. |
 | POST | `/api/auth/master-token/rotate` | yes | - | - | credentials | after setup |  |
 | GET | `/api/auth/me` | yes | yes | any | - | after setup |  |
-| POST | `/api/auth/password` | yes | - | - | - | after setup | Current password confirmed in the request. |
+| POST | `/api/auth/password` | yes | - | - | - | after setup | Current password confirmed in the request; at most 5 failed attempts per address and minute. |
 | GET | `/api/auth/step-up` | yes | yes | any | - | after setup |  |
 | POST | `/api/auth/step-up` | yes | - | - | - | after setup |  |
 | GET | `/api/auth/tokens` | yes | yes | - | - | after setup |  |

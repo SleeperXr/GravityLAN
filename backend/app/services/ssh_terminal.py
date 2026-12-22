@@ -32,6 +32,7 @@ import paramiko
 from fastapi import WebSocket, WebSocketDisconnect
 
 from app.config import settings
+from app.services.session_service import session_cookie_of
 from app.services.ssh_utils import SSHKeyPassphraseRequired, load_private_key
 
 logger = logging.getLogger(__name__)
@@ -234,6 +235,8 @@ class DbKnownHostStore:
 
 
 _active_sessions: set[TerminalSession] = set()
+# The browser session each open terminal was opened from (None: cookie missing on the upgrade)
+_session_owners: dict[TerminalSession, str | None] = {}
 
 
 def active_session_count() -> int:
@@ -242,7 +245,18 @@ def active_session_count() -> int:
 
 def close_all_sessions() -> int:
     """Close every open terminal (database reset); returns how many were open."""
-    sessions = list(_active_sessions)
+    return _close_terminals(list(_active_sessions))
+
+
+def close_sessions_except(keep_session_id: str) -> int:
+    """Close the terminals other browser sessions opened (password change); returns how many.
+
+    A terminal whose browser session is unknown is closed too.
+    """
+    return _close_terminals([s for s in _active_sessions if _session_owners.get(s) != keep_session_id])
+
+
+def _close_terminals(sessions: list[TerminalSession]) -> int:
     for session in sessions:
         try:
             session.close()
@@ -430,6 +444,7 @@ async def run_terminal(
     size = {"cols": cols, "rows": rows}
     session = session_factory(target)
     _active_sessions.add(session)
+    _session_owners[session] = session_cookie_of(websocket)
     try:
         await _run_session(websocket, session, target, known_hosts, size)
     except TerminalError as exc:
@@ -441,6 +456,7 @@ async def run_terminal(
         await _send_control(websocket, {"type": "error", "message": "Unexpected server error, see the GravityLAN log."})
     finally:
         _active_sessions.discard(session)
+        _session_owners.pop(session, None)
         await asyncio.to_thread(session.close)
         try:
             await websocket.close()

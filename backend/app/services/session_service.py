@@ -103,6 +103,12 @@ class SessionStore:
         self._sessions.clear()
 
 
+def session_cookie_of(conn) -> str | None:
+    """The browser session id a request or WebSocket was opened with, None for other credentials."""
+    cookie = conn.cookies.get("gravitylan_token")
+    return cookie if cookie and cookie.startswith("session_") else None
+
+
 # Global single-process store instance
 session_store = SessionStore()
 
