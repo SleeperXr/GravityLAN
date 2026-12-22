@@ -323,3 +323,32 @@ async def test_clean_old_history_survives_a_broken_database(monkeypatch, sched):
     monkeypatch.setattr(scheduler_module, "async_session", broken)
     await sched._clean_old_history(force=True)
     assert sched._last_cleanup_time is not None
+
+
+@pytest.mark.parametrize("how, expected", [("preempted", 60), ("busy", 60), ("stop button", 7 * 24 * 3600), ("done", 7 * 24 * 3600)])
+async def test_full_scan_that_had_to_make_way_is_tried_again_soon(monkeypatch, sched, no_db, how, expected):
+    """With a weekly scan, opening the Network page during it made the scan of that week not happen."""
+    from app.scanner.discovery import ScanCancelled
+    from app.scanner.scan_slot import SCHEDULED, ScanSlot
+
+    slot = ScanSlot()
+    monkeypatch.setattr(scheduler_module, "scan_slot", slot)
+    setup_states(monkeypatch, sched, True)
+    monkeypatch.setattr(scheduler_module, "_get_setting_int", AsyncMock(return_value=7 * 24 * 60))
+    monkeypatch.setattr(scheduler_module, "_get_scan_subnets", AsyncMock(return_value=["192.0.2.0/24"]))
+    monkeypatch.setattr(scheduler_module, "_get_auto_scan_subnets", lambda: [])
+    if how == "busy":
+        await slot.try_acquire(SCHEDULED)
+
+    async def scan(subnets, cancel_event=None):
+        if how == "stop button":
+            slot.cancel()
+        if how == "preempted":
+            cancel_event.preempted = True
+        if how in ("stop button", "preempted"):
+            raise ScanCancelled()
+
+    monkeypatch.setattr(scheduler_module, "run_dashboard_scan", scan)
+    sleeps = stop_after(monkeypatch, sched, 1)
+    await sched._loop()
+    assert sleeps == [expected]
