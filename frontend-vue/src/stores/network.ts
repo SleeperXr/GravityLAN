@@ -125,18 +125,21 @@ export const useNetworkStore = defineStore('network', () => {
   /** The stream broke (server restart, sleeping laptop): open it again, with what was missed meanwhile. */
   function scheduleReconnect() {
     clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(async () => {
+    const timer = setTimeout(async () => {
+      let current: ScanProgress;
       try {
         // Asked first: with an expired session this shows the login screen instead of retrying for good
-        scanProgress.value = await api.getScanStatus();
+        current = await api.getScanStatus();
       } catch {
-        if (reconnectTimer !== undefined) scheduleReconnect();
+        if (reconnectTimer === timer) scheduleReconnect();
         return;
       }
-      if (reconnectTimer === undefined) return; // signed out meanwhile
+      if (reconnectTimer !== timer) return; // signed out meanwhile, perhaps in again
+      scanProgress.value = current;
       connectScanStream();
       void loadData(true);
     }, reconnectDelay);
+    reconnectTimer = timer;
     reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
   }
 

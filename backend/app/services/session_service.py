@@ -32,6 +32,7 @@ class SessionStore:
         max_sessions: int = MAX_SESSIONS,
     ):
         self._sessions: Dict[str, Session] = {}
+        self._revoked: set[str] = set()
         self.session_lifetime = session_lifetime_seconds
         self.max_sessions = max_sessions
 
@@ -86,7 +87,16 @@ class SessionStore:
         others = [sid for sid in self._sessions if sid != keep_session_id]
         for sid in others:
             self.delete_session(sid)
+        self._revoked = set(others)
         return len(others)
+
+    def was_revoked(self, session_id: str | None) -> bool:
+        """Whether the last delete_all_except() logged this session out.
+
+        For connections that were let in just before it and register just after, when the
+        clean-up of open terminals and streams has already passed.
+        """
+        return session_id in self._revoked
 
     def prune_expired_sessions(self) -> None:
         """Remove all sessions that exceed the lifetime."""

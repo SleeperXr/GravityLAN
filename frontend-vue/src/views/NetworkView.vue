@@ -76,14 +76,22 @@ const segmentLayers = computed(() => stackedLayers(segments.value, 254));
 /** Areas of all subnets are saved together, so they may only be edited once the stored ones are in */
 const areasLoaded = ref(false);
 
-async function loadAreas() {
-  try {
-    const settings = await api.getSettings();
-    if (settings['network_groups']) areas.value = parseAreas(settings['network_groups'], prefix.value);
-    areasLoaded.value = true;
-  } catch {
-    // no areas; openAreas tries again
-  }
+let areasRequest: Promise<void> | null = null;
+
+/** One request at a time: a second, slower answer would replace areas saved since the first. */
+function loadAreas() {
+  areasRequest ??= (async () => {
+    try {
+      const settings = await api.getSettings();
+      if (settings['network_groups']) areas.value = parseAreas(settings['network_groups'], prefix.value);
+      areasLoaded.value = true;
+    } catch {
+      // no areas; openAreas tries again
+    } finally {
+      areasRequest = null;
+    }
+  })();
+  return areasRequest;
 }
 
 async function openAreas() {

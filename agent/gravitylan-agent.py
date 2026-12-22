@@ -22,6 +22,7 @@ import logging
 import logging.handlers
 import os
 import platform
+import re
 import shutil
 import signal
 import socket
@@ -499,18 +500,30 @@ def _disk_targets(disk_paths: List[str]) -> set:
     return set(disk_paths)
 
 
-def _btrfs_sources() -> Dict[str, str]:
-    """{mount point: block device} of the mounted btrfs filesystems; empty when /proc/mounts cannot be read."""
-    sources: Dict[str, str] = {}
+def _mount_sources() -> Dict[str, Optional[str]]:
+    """{mount point: block device for btrfs, None for others}; empty when /proc/mounts cannot be read."""
+    sources: Dict[str, Optional[str]] = {}
     try:
         with open("/proc/mounts", "r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 parts = line.split()
-                if len(parts) >= 3 and parts[2] == "btrfs":
-                    sources[parts[1]] = parts[0]
+                if len(parts) >= 3:
+                    # Blanks and the like in a mount point are written as octal escapes
+                    mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), parts[1])
+                    sources[mount] = parts[0] if parts[2] == "btrfs" else None
     except OSError as e:
         logger.debug("Could not read /proc/mounts: %s", e)
     return sources
+
+
+def _btrfs_source_of(path: str, mounts: Dict[str, Optional[str]]) -> Optional[str]:
+    """The block device of the btrfs that holds ``path`` (resolved); None on another filesystem."""
+    while path not in mounts:
+        parent = path.rpartition("/")[0] or "/"
+        if parent == path:
+            return None
+        path = parent
+    return mounts[path]
 
 
 # How long a filesystem may take to answer
@@ -520,7 +533,7 @@ _hanging_paths: Dict[str, threading.Thread] = {}
 
 
 def _statvfs_with_timeout(path: str) -> tuple:
-    """(os.statvfs, device number) of ``path``; OSError when its filesystem does not answer.
+    """(os.statvfs, device number, resolved path) of ``path``; OSError when its filesystem does not answer.
 
     A network share whose server is gone blocks the call for good, and it cannot be interrupted:
     it runs in a thread that is left behind, and the path is skipped until that thread returns.
@@ -536,7 +549,7 @@ def _statvfs_with_timeout(path: str) -> tuple:
 
     def ask() -> None:
         try:
-            outcome["result"] = (os.statvfs(path), os.stat(path).st_dev)
+            outcome["result"] = (os.statvfs(path), os.stat(path).st_dev, os.path.realpath(path))
         except Exception as e:
             outcome["error"] = e  # raised again below, in the caller's thread
 
@@ -552,7 +565,7 @@ def _statvfs_with_timeout(path: str) -> tuple:
     return outcome["result"]
 
 
-def _path_usage(path: str, zfs_stats: Dict[str, Dict[str, int]], seen_devices: set, btrfs_sources: Dict[str, str]) -> Optional[tuple]:
+def _path_usage(path: str, zfs_stats: Dict[str, Dict[str, int]], seen_devices: set, mounts: Dict[str, Optional[str]]) -> Optional[tuple]:
     """(total, used) bytes of ``path``; None for a filesystem already counted under another path."""
     # Use ZFS stats if available for this path
     if path in zfs_stats:
@@ -560,10 +573,10 @@ def _path_usage(path: str, zfs_stats: Dict[str, Dict[str, int]], seen_devices: s
         return z["used"] + z["avail"], z["used"]
 
     # Fallback to statvfs
-    st, device = _statvfs_with_timeout(path)
+    st, device, real_path = _statvfs_with_timeout(path)
     # Two disks of the same size are two filesystems, so the size alone does not tell a second
     # mount of one filesystem. The subvolumes of a btrfs do have device numbers of their own.
-    fs_id = btrfs_sources.get(path, device)
+    fs_id = _btrfs_source_of(real_path, mounts) or device
     if fs_id in seen_devices and path != "/":
         return None
     seen_devices.add(fs_id)
@@ -577,14 +590,14 @@ class DiskMetrics(MetricProvider):
         # Pre-fetch ZFS stats if available
         zfs_stats = _collect_zfs_stats()
         targets = _disk_targets(config.disk_paths)
-        btrfs_sources = _btrfs_sources()
+        mounts = _mount_sources()
 
         results = []
         seen_devices = set()
 
         for path in sorted(list(targets)):
             try:
-                usage = _path_usage(path, zfs_stats, seen_devices, btrfs_sources)
+                usage = _path_usage(path, zfs_stats, seen_devices, mounts)
             except (OSError, PermissionError):
                 continue
             if usage is None or usage[0] == 0:
@@ -893,6 +906,8 @@ class PatchMetrics(MetricProvider):
                 if res.returncode == 1:
                     result["reboot_required"] = True
             except (OSError, SubprocessError) as e:
+                # No answer is not a "no": a reboot that was due before still is
+                result["reboot_required"] = bool(self._cached_result and self._cached_result.get("reboot_required"))
                 logger.debug("needs-restarting failed: %s", e)
 
     def _collect_yum(self, result: Dict[str, Any]) -> None:

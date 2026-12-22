@@ -32,7 +32,7 @@ import paramiko
 from fastapi import WebSocket, WebSocketDisconnect
 
 from app.config import settings
-from app.services.session_service import session_cookie_of
+from app.services.session_service import session_cookie_of, session_store
 from app.services.ssh_utils import SSHKeyPassphraseRequired, load_private_key
 
 logger = logging.getLogger(__name__)
@@ -106,6 +106,7 @@ class TerminalSession:
         self.target = target
         self._transport: Optional[paramiko.Transport] = None
         self._channel: Optional[paramiko.Channel] = None
+        self._closed = False
 
     def connect(self) -> HostKeyInfo:
         sock = _open_socket(self.target.host, self.target.port)
@@ -116,6 +117,7 @@ class TerminalSession:
             transport.close()
             raise TerminalError(f"SSH handshake failed: {exc}") from exc
         self._transport = transport
+        self._stop_if_closed()
         key = transport.get_remote_server_key()
         return HostKeyInfo(key.get_name(), key.fingerprint, f"{key.get_name()} {key.get_base64()}")
 
@@ -158,6 +160,7 @@ class TerminalSession:
         except paramiko.SSHException as exc:
             raise TerminalError(f"Could not start a shell: {exc}") from exc
         self._channel = channel
+        self._stop_if_closed()
 
     def recv(self) -> bytes:
         return self._require_channel().recv(READ_CHUNK)
@@ -168,7 +171,14 @@ class TerminalSession:
     def resize(self, cols: int, rows: int) -> None:
         self._require_channel().resize_pty(width=cols, height=rows)
 
+    def _stop_if_closed(self) -> None:
+        """close() can come while a connection is being set up; what was opened since is closed again."""
+        if self._closed:
+            self.close()
+            raise TerminalError("The terminal was closed.")
+
     def close(self) -> None:
+        self._closed = True  # first, so a step that finishes meanwhile sees it (_stop_if_closed)
         for closable in (self._channel, self._transport):
             if closable is not None:
                 try:
@@ -177,6 +187,7 @@ class TerminalSession:
                     pass
 
     def _require_transport(self) -> paramiko.Transport:
+        self._stop_if_closed()
         if self._transport is None:
             raise TerminalError("Not connected.")
         return self._transport
@@ -446,6 +457,8 @@ async def run_terminal(
     _active_sessions.add(session)
     _session_owners[session] = session_cookie_of(websocket)
     try:
+        if session_store.was_revoked(_session_owners[session]):
+            raise TerminalError("The password was changed; log in again.")
         await _run_session(websocket, session, target, known_hosts, size)
     except TerminalError as exc:
         await _send_control(websocket, {"type": "error", "message": str(exc)})

@@ -60,11 +60,17 @@ function toForm(settings: Record<string, string>): SettingsForm {
   return next;
 }
 
+/** The fields that differ from what is stored */
+function unsaved(): Partial<SettingsForm> {
+  return Object.fromEntries(KEYS.filter((key) => form.value[key] !== saved.value[key]).map((key) => [key, form.value[key]]));
+}
+
 async function load() {
   loading.value = true;
   try {
     const loaded = toForm(await api.getSettings());
-    form.value = { ...loaded };
+    // What was typed while the request ran stays, and stays unsaved
+    form.value = { ...loaded, ...unsaved() };
     saved.value = loaded;
     loadError.value = null;
   } catch (err) {
@@ -80,11 +86,11 @@ const isDirty = computed(() => KEYS.some((key) => form.value[key] !== saved.valu
 async function save() {
   status.value = 'saving';
   // Only what was changed here: the other fields may be out of date (another browser, a failed load)
-  const changed = Object.fromEntries(KEYS.filter((key) => form.value[key] !== saved.value[key]).map((key) => [key, form.value[key]]));
+  const changed = unsaved();
   try {
     await api.updateSettings(changed);
-    saved.value = { ...form.value };
-    localStorage.setItem('gravitylan_start_page', form.value['ui.start_page']);
+    saved.value = { ...saved.value, ...changed };
+    localStorage.setItem('gravitylan_start_page', saved.value['ui.start_page']);
     await load();
     status.value = 'saved';
     window.setTimeout(() => status.value === 'saved' && (status.value = 'idle'), 3000);

@@ -9,7 +9,7 @@ that now name another device.
 
 import asyncio
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from fastapi import WebSocket
 
@@ -81,3 +81,18 @@ async def close_streams_of_other_sessions(keep_session_id: str) -> int:
         await scan_state.remove_client(ws)
         sockets.append(ws)
     return await _close(sockets)
+
+
+async def close_if_revoked(ws: WebSocket, unsubscribe: Callable[[], None]) -> bool:
+    """Close a stream that subscribed just after its browser session was logged out by a password change.
+
+    Called right after subscribing: the socket was let in before the change, and
+    close_streams_of_other_sessions() did not see it yet.
+    """
+    from app.services.session_service import session_cookie_of, session_store
+
+    if not session_store.was_revoked(session_cookie_of(ws)):
+        return False
+    unsubscribe()
+    await _close([ws])
+    return True

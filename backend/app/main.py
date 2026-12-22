@@ -538,6 +538,7 @@ async def health_check() -> dict:
 async def logs_websocket(websocket: WebSocket):
     """WebSocket endpoint for real-time backend log streaming with authentication."""
     from app.services.log_streamer import log_handler
+    from app.services.stream_revocation import close_if_revoked
     await websocket.accept()
     
     # Send history first
@@ -545,6 +546,8 @@ async def logs_websocket(websocket: WebSocket):
         await websocket.send_text(msg)
     
     log_handler.subscribe(websocket)
+    if await close_if_revoked(websocket, lambda: log_handler.unsubscribe(websocket)):
+        return
     try:
         while True:
             # Keep connection alive

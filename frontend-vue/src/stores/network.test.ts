@@ -166,6 +166,23 @@ describe('network store', () => {
       expect(api.getDevices).toHaveBeenCalledTimes(1);
     });
 
+    it('ignores an answer from before signing out and in again', async () => {
+      const store = useNetworkStore();
+      store.connectScanStream();
+      let answer: (value: unknown) => void = () => {};
+      api.getScanStatus.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      socket.opened[0].onclose?.();
+      await vi.advanceTimersByTimeAsync(2000);
+
+      store.disconnectScanStream();
+      store.connectScanStream();
+      store.scanProgress = progress('completed');
+      answer(progress('running'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.scanProgress?.status).toBe('completed');
+      expect(socket.opened).toHaveLength(2);
+    });
+
     it('stays closed after signing out', async () => {
       const store = useNetworkStore();
       store.connectScanStream();

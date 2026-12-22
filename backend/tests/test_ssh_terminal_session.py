@@ -437,3 +437,17 @@ async def test_an_unexpected_error_is_reported_without_details(monkeypatch):
     await st.run_terminal(ws, target(), session_factory=Exploding, known_hosts=FixedStore("known"))
     assert ws.sent[-1] == {"type": "error", "message": "Unexpected server error, see the GravityLAN log."}
     assert st._active_sessions == set()
+
+
+@pytest.mark.parametrize("step", ["start_client", "auth", "open_session"])
+def test_a_session_closed_while_it_connects_opens_no_shell(no_network, monkeypatch, step):
+    """A password change closes terminals of other sessions, also one that is still being set up."""
+    session, fake = connected(monkeypatch)
+    real = fake._maybe_fail
+    fake._maybe_fail = lambda name: session.close() if name == step else real(name)
+    session.target.password = "pw"
+    with pytest.raises(TerminalError, match="was closed"):
+        session.connect()
+        session.authenticate()
+        session.open_shell(80, 24)
+    assert fake.closed

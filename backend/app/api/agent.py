@@ -56,6 +56,7 @@ from app.services.enrollment_service import enrollment_store
 from app.services.telemetry_query import load_metric_points
 from app.services.telemetry_store import get_retention
 from app.services.session_service import has_browser_session
+from app.services.stream_revocation import close_if_revoked
 from app.services.ssh_credentials import StoredLoginError, resolve_key_profile, resolve_stored_key
 
 logger = logging.getLogger(__name__)
@@ -792,7 +793,9 @@ async def agent_websocket(websocket: WebSocket, device_id: int):
     if device_id not in _ws_subscribers:
         _ws_subscribers[device_id] = set()
     _ws_subscribers[device_id].add(websocket)
-    
+    if await close_if_revoked(websocket, lambda: _ws_subscribers.get(device_id, set()).discard(websocket)):
+        return
+
     try:
         if device_id in _latest_metrics:
             await websocket.send_json({"type": "metrics", "data": _latest_metrics[device_id]})

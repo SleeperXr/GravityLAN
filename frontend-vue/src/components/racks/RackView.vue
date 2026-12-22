@@ -368,15 +368,45 @@ function updateItemInState(itemId: number, patch: Partial<RackItem>) {
   cabling.value = { ...cabling.value, items: cabling.value.items.map((i) => (i.id === itemId ? { ...i, ...patch } : i)) };
 }
 
-/** Shows a device's change at once and saves it; when the save fails, the device goes back to where it was. */
-async function saveDevice(deviceId: number, patch: Partial<Pick<Device, 'rack_id' | 'rack_unit' | 'rack_height'>>) {
+type DevicePlace = Pick<Device, 'rack_id' | 'rack_unit' | 'rack_height'>;
+
+/** Per "device:field" with a save under way: the number of the newest one, and the last value known to be stored */
+const placeSaves = new Map<string, { latest: number; stored: unknown }>();
+let placeSaveCount = 0;
+
+/**
+ * Shows a device's change at once and saves it. When that fails, the device goes back to where it is
+ * stored, except for what a newer change has set since.
+ */
+async function saveDevice(deviceId: number, patch: Partial<DevicePlace>) {
   const device = props.devices.find((d) => d.id === deviceId);
-  const before = device && { rack_id: device.rack_id, rack_unit: device.rack_unit, rack_height: device.rack_height };
+  const save = ++placeSaveCount;
+  const fields = Object.keys(patch) as (keyof DevicePlace)[];
+  for (const field of fields) {
+    const key = `${deviceId}:${field}`;
+    placeSaves.set(key, { latest: save, stored: placeSaves.has(key) ? placeSaves.get(key)!.stored : device?.[field] });
+  }
   store.patchDevice(deviceId, patch);
+
+  const restore: Partial<Record<keyof DevicePlace, unknown>> = {};
+  const settle = (saved: boolean) => {
+    for (const field of fields) {
+      const key = `${deviceId}:${field}`;
+      const entry = placeSaves.get(key);
+      if (entry?.latest === save) {
+        placeSaves.delete(key);
+        if (!saved && device) restore[field] = entry.stored;
+      } else if (entry && saved) {
+        entry.stored = patch[field];
+      }
+    }
+  };
   try {
     await api.updateDevice(deviceId, patch);
+    settle(true);
   } catch (err) {
-    if (before) store.patchDevice(deviceId, before);
+    settle(false);
+    store.patchDevice(deviceId, restore as Partial<DevicePlace>);
     throw err;
   }
 }
