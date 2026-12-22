@@ -515,3 +515,108 @@ async def test_no_containers_is_a_no_op():
     with patch("app.scanner.sync.async_session") as session:
         await sync_docker_containers([])
     session.assert_not_called()
+
+
+# --- addresses changing hands within one batch ---------------------------------------------------
+
+MAC_C = "00:11:22:33:44:cc"
+
+
+async def _sync_after(db, devices: dict, hits: list[tuple[str, str]]) -> dict:
+    """{name: (ip, online)} after one batch with real sessions; ``devices`` is {name: (ip, mac)}."""
+    await add(
+        db,
+        *(Device(display_name=name, ip=ip, mac=mac, is_online=True) for name, (ip, mac) in devices.items()),
+        *(DiscoveredHost(ip=ip, mac=mac, is_online=True) for ip, mac in devices.values()),
+    )
+    new_session = async_sessionmaker(db.bind, expire_on_commit=False, autoflush=False)
+    with patch("app.scanner.sync.async_session", new=new_session), \
+            patch("app.scanner.sync.detect_default_gateways", return_value=[]), \
+            patch("app.scanner.sync.get_vendor", return_value=None):
+        for _ in range(2):  # the next scan finds everything in place
+            results = await sync_hosts_batch([{"ip": ip, "mac": mac} for ip, mac in hits])
+            assert len(results) == len(hits)
+    db.expire_all()
+    found = {d.display_name: (d.ip, d.is_online) for d in (await db.execute(select(Device))).scalars()}
+    hosts = {(h.ip, h.mac) for h in (await db.execute(select(DiscoveredHost))).scalars()}
+    assert hosts == set(hits)
+    return found
+
+
+@pytest.mark.parametrize("hits", [
+    [("192.0.2.2", MAC_A), ("192.0.2.1", MAC_B)],
+    [("192.0.2.1", MAC_B), ("192.0.2.2", MAC_A)],
+])
+async def test_two_devices_that_swap_addresses_are_both_moved(db, hits):
+    found = await _sync_after(db, {"A": ("192.0.2.1", MAC_A), "B": ("192.0.2.2", MAC_B)}, hits)
+    assert found == {"A": ("192.0.2.2", True), "B": ("192.0.2.1", True)}
+
+
+@pytest.mark.parametrize("hits", [
+    [("192.0.2.2", MAC_A), ("192.0.2.1", MAC_C)],
+    [("192.0.2.1", MAC_C), ("192.0.2.2", MAC_A)],
+])
+async def test_a_device_takes_the_address_another_one_just_left(db, hits):
+    found = await _sync_after(db, {"A": ("192.0.2.1", MAC_A), "C": ("192.0.2.3", MAC_C)}, hits)
+    assert found == {"A": ("192.0.2.2", True), "C": ("192.0.2.1", True)}
+
+
+async def test_three_devices_rotate_their_addresses(db):
+    devices = {"A": ("192.0.2.1", MAC_A), "B": ("192.0.2.2", MAC_B), "C": ("192.0.2.3", MAC_C)}
+    found = await _sync_after(db, devices, [("192.0.2.2", MAC_A), ("192.0.2.3", MAC_B), ("192.0.2.1", MAC_C)])
+    assert found == {"A": ("192.0.2.2", True), "B": ("192.0.2.3", True), "C": ("192.0.2.1", True)}
+
+
+async def test_a_host_the_database_refuses_does_not_cost_the_others_their_sighting(db, caplog):
+    real = sync._sync_host_internal
+
+    async def breaks_a_constraint(session, host, ctx=None):
+        if host["ip"] == "192.0.2.92":
+            session.add_all([DiscoveredHost(ip=host["ip"]), DiscoveredHost(ip=host["ip"])])
+            await session.flush()
+        return await real(session, host, ctx)
+
+    new_session = async_sessionmaker(db.bind, expire_on_commit=False, autoflush=False)
+    hooks = AsyncMock()
+    with patch("app.scanner.sync.async_session", new=new_session), \
+            patch("app.scanner.sync.detect_default_gateways", return_value=[]), \
+            patch("app.scanner.sync._sync_host_internal", new=breaks_a_constraint), \
+            patch("app.scanner.sync.is_initial_inventory", new=AsyncMock(return_value=False)), \
+            patch("app.services.webhook_service.trigger_webhooks", new=hooks):
+        results = await sync_hosts_batch([{"ip": f"192.0.2.9{n}", "mac": f"00:11:22:33:55:0{n}"} for n in (1, 2, 3)])
+
+    assert [r.ip for r in results] == ["192.0.2.91", "192.0.2.93"]
+    saved = (await db.execute(select(DiscoveredHost.ip).order_by(DiscoveredHost.ip))).scalars().all()
+    assert saved == ["192.0.2.91", "192.0.2.93"]
+    assert [c.kwargs["data"]["ip"] for c in hooks.await_args_list] == ["192.0.2.91", "192.0.2.93"]
+    assert "Failed to save host 2 of 3 (IntegrityError)" in caplog.text
+    assert "192.0.2.92" not in caplog.text
+
+
+async def test_hosts_saved_before_a_lock_are_announced_and_only_they_count_as_saved(db):
+    """One by one: the second host is refused, the fourth meets a locked database, the fifth is never reached."""
+    real = sync._sync_batch_once
+
+    async def once(hosts, batch_macs=None):
+        ips = [h["ip"] for h in hosts]
+        if len(hosts) > 1 or ips == ["192.0.2.92"]:
+            raise sync.IntegrityError("insert", None, Exception("constraint"))
+        if ips == ["192.0.2.94"]:
+            raise sync.OperationalError("insert", None, Exception("database is locked"))
+        return await real(hosts, batch_macs)
+
+    new_session = async_sessionmaker(db.bind, expire_on_commit=False, autoflush=False)
+    hooks, saved = AsyncMock(), []
+    with patch("app.scanner.sync.async_session", new=new_session), \
+            patch("app.scanner.sync.detect_default_gateways", return_value=[]), \
+            patch("app.scanner.sync._sync_batch_once", new=once), \
+            patch("app.scanner.sync.asyncio.sleep", new=AsyncMock()), \
+            patch("app.scanner.sync.is_initial_inventory", new=AsyncMock(return_value=False)), \
+            patch("app.services.webhook_service.trigger_webhooks", new=hooks):
+        with pytest.raises(sync.OperationalError):
+            await sync_hosts_batch(
+                [{"ip": f"192.0.2.9{n}", "mac": f"00:11:22:33:55:0{n}"} for n in range(1, 6)], on_saved=saved.extend,
+            )
+
+    assert [h["ip"] for h in saved] == ["192.0.2.91", "192.0.2.93"]
+    assert [c.kwargs["data"]["ip"] for c in hooks.await_args_list] == ["192.0.2.91", "192.0.2.93"]

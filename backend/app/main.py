@@ -59,6 +59,9 @@ class PollingFilter(logging.Filter):
         # Never filter out warnings or errors (status >= 400)
         if status_code is not None and status_code >= 400:
             return True
+        # Only reads are polled: a device that was changed or deleted belongs in the log
+        if status_code is not None and record.args[1] not in ("GET", "HEAD"):
+            return True
         msg = record.getMessage()
         if status_code is None and any(marker in msg for marker in _ERROR_MARKERS):
             return True
@@ -536,6 +539,7 @@ async def logs_websocket(websocket: WebSocket):
     """WebSocket endpoint for real-time backend log streaming with authentication."""
     import json
     from app.services.log_streamer import log_handler
+    from app.services.stream_revocation import close_if_revoked
     await websocket.accept()
 
     # The newest lines in one message, so the view opens complete instead of building up line by
@@ -543,6 +547,8 @@ async def logs_websocket(websocket: WebSocket):
     # an await in between, so no line falls into a gap (the view merges by sequence number).
     history = log_handler.page()
     log_handler.subscribe(websocket)
+    if await close_if_revoked(websocket, lambda: log_handler.unsubscribe(websocket)):
+        return
     try:
         await websocket.send_text(json.dumps({"history": history["lines"], "more": history["more"], "stream": history["stream"]}))
         while True:

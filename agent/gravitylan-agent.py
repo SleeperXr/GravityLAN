@@ -19,14 +19,17 @@ import hashlib
 import ipaddress
 import json
 import logging
+import logging.handlers
 import os
 import platform
+import re
 import shutil
 import signal
 import socket
 import subprocess
 from subprocess import SubprocessError
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -38,7 +41,7 @@ from typing import Any, Callable, Dict, List, Optional, Protocol, Type, Union
 # Constants & Logging
 # ---------------------------------------------------------------------------
 
-VERSION = "0.3.18"
+VERSION = "0.3.19"
 AGENT_NAME = "gravitylan-agent"
 DEFAULT_CONFIG_FILENAME = "agent.conf"
 DEFAULT_LOG_FILENAME = "gravitylan-agent.log"
@@ -91,7 +94,8 @@ def setup_logging(config_dir: Path) -> None:
     logger.setLevel(logging.INFO)
     
     log_file = config_dir / DEFAULT_LOG_FILENAME
-    file_handler = logging.FileHandler(log_file)
+    # One old file is kept, so the log never takes more than about 2 MB
+    file_handler = logging.handlers.RotatingFileHandler(log_file, maxBytes=1024 * 1024, backupCount=1)
     file_handler.setFormatter(logging.Formatter('%(asctime)s [%(levelname)s] %(name)s: %(message)s'))
     logger.addHandler(file_handler)
 
@@ -452,7 +456,8 @@ def _collect_zfs_stats() -> Dict[str, Dict[str, int]]:
     zfs_stats: Dict[str, Dict[str, int]] = {}
     try:
         cmd = ["zfs", "list", "-H", "-p", "-o", "mountpoint,used,avail,refer"]
-        output = subprocess.check_output(cmd, stderr=subprocess.DEVNULL).decode()
+        # A pool with failed disks can make this wait for good; without a limit the agent stops reporting
+        output = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=10).decode()
         for line in output.strip().split("\n"):
             parts = line.split("\t")
             if len(parts) == 4 and parts[0] != "none":
@@ -475,7 +480,10 @@ def _discover_mount_targets(default_paths: List[str]) -> set:
                 parts = line.split()
                 if len(parts) < 3:
                     continue
-                dev, mount, fstype = parts[0], parts[1], parts[2]
+                mount, fstype = parts[1], parts[2]
+                # Unraid keeps small RAM disks as mount points under /mnt (disks, remotes, addons)
+                if fstype in ("tmpfs", "ramfs", "autofs"):
+                    continue
                 if fstype in ("ext4", "xfs", "zfs", "btrfs", "ntfs", "fuse.shfs") or mount.startswith("/mnt/"):
                     if any(x in mount for x in ("/docker/", "/container/", "/kubelet/")):
                         continue
@@ -492,7 +500,72 @@ def _disk_targets(disk_paths: List[str]) -> set:
     return set(disk_paths)
 
 
-def _path_usage(path: str, zfs_stats: Dict[str, Dict[str, int]], seen_devices: set) -> Optional[tuple]:
+def _mount_sources() -> Dict[str, Optional[str]]:
+    """{mount point: block device for btrfs, None for others}; empty when /proc/mounts cannot be read."""
+    sources: Dict[str, Optional[str]] = {}
+    try:
+        with open("/proc/mounts", "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) >= 3:
+                    # Blanks and the like in a mount point are written as octal escapes
+                    mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), parts[1])
+                    sources[mount] = parts[0] if parts[2] == "btrfs" else None
+    except OSError as e:
+        logger.debug("Could not read /proc/mounts: %s", e)
+    return sources
+
+
+def _btrfs_source_of(path: str, mounts: Dict[str, Optional[str]]) -> Optional[str]:
+    """The block device of the btrfs that holds ``path`` (resolved); None on another filesystem."""
+    while path not in mounts:
+        parent = path.rpartition("/")[0] or "/"
+        if parent == path:
+            return None
+        path = parent
+    return mounts[path]
+
+
+# How long a filesystem may take to answer
+DISK_TIMEOUT_SECONDS = 5.0
+# Paths whose filesystem has not answered yet, with the thread still waiting for it
+_hanging_paths: Dict[str, threading.Thread] = {}
+
+
+def _statvfs_with_timeout(path: str) -> tuple:
+    """(os.statvfs, device number, resolved path) of ``path``; OSError when its filesystem does not answer.
+
+    A network share whose server is gone blocks the call for good, and it cannot be interrupted:
+    it runs in a thread that is left behind, and the path is skipped until that thread returns.
+    """
+    waiting = _hanging_paths.get(path)
+    if waiting is not None:
+        if waiting.is_alive():
+            raise OSError(f"{path} still does not answer")
+        del _hanging_paths[path]
+        logger.info("Filesystem at %s answers again", path)
+
+    outcome: Dict[str, Any] = {}
+
+    def ask() -> None:
+        try:
+            outcome["result"] = (os.statvfs(path), os.stat(path).st_dev, os.path.realpath(path))
+        except Exception as e:
+            outcome["error"] = e  # raised again below, in the caller's thread
+
+    thread = threading.Thread(target=ask, name=f"statvfs {path}", daemon=True)
+    thread.start()
+    thread.join(DISK_TIMEOUT_SECONDS)
+    if thread.is_alive():
+        _hanging_paths[path] = thread
+        logger.warning("Filesystem at %s does not answer; it is left out until it does", path)
+        raise OSError(f"{path} does not answer")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["result"]
+
+
+def _path_usage(path: str, zfs_stats: Dict[str, Dict[str, int]], seen_devices: set, mounts: Dict[str, Optional[str]]) -> Optional[tuple]:
     """(total, used) bytes of ``path``; None for a filesystem already counted under another path."""
     # Use ZFS stats if available for this path
     if path in zfs_stats:
@@ -500,8 +573,10 @@ def _path_usage(path: str, zfs_stats: Dict[str, Dict[str, int]], seen_devices: s
         return z["used"] + z["avail"], z["used"]
 
     # Fallback to statvfs
-    st = os.statvfs(path)
-    fs_id = f"{st.f_blocks}-{st.f_files}"
+    st, device, real_path = _statvfs_with_timeout(path)
+    # Two disks of the same size are two filesystems, so the size alone does not tell a second
+    # mount of one filesystem. The subvolumes of a btrfs do have device numbers of their own.
+    fs_id = _btrfs_source_of(real_path, mounts) or device
     if fs_id in seen_devices and path != "/":
         return None
     seen_devices.add(fs_id)
@@ -515,13 +590,14 @@ class DiskMetrics(MetricProvider):
         # Pre-fetch ZFS stats if available
         zfs_stats = _collect_zfs_stats()
         targets = _disk_targets(config.disk_paths)
+        mounts = _mount_sources()
 
         results = []
         seen_devices = set()
 
         for path in sorted(list(targets)):
             try:
-                usage = _path_usage(path, zfs_stats, seen_devices)
+                usage = _path_usage(path, zfs_stats, seen_devices, mounts)
             except (OSError, PermissionError):
                 continue
             if usage is None or usage[0] == 0:
@@ -826,10 +902,12 @@ class PatchMetrics(MetricProvider):
 
         if shutil.which("needs-restarting"):
             try:
-                res = subprocess.run(["needs-restarting", "-r"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                res = subprocess.run(["needs-restarting", "-r"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
                 if res.returncode == 1:
                     result["reboot_required"] = True
             except (OSError, SubprocessError) as e:
+                # No answer is not a "no": a reboot that was due before still is
+                result["reboot_required"] = bool(self._cached_result and self._cached_result.get("reboot_required"))
                 logger.debug("needs-restarting failed: %s", e)
 
     def _collect_yum(self, result: Dict[str, Any]) -> None:
@@ -1213,7 +1291,7 @@ def cleanup_ghosts() -> None:
     """Kills other running instances of the agent to avoid conflicts."""
     try:
         my_pid = os.getpid()
-        output = subprocess.check_output(["ps", "-eo", "pid=,args="]).decode()
+        output = subprocess.check_output(["ps", "-eo", "pid=,args="], timeout=10).decode()
     except (OSError, subprocess.SubprocessError):
         return
 

@@ -278,9 +278,8 @@ async def run_arp_only_scan():
     due = turbo_seen.due(hosts_to_sync, now)
     if due:
         from app.scanner.sync import sync_hosts_batch
-        # A batch rolled back on stale data returns nothing: it was not saved, so it is not throttled
-        if await sync_hosts_batch(due, is_planner_scan=True):
-            turbo_seen.mark_saved(due, now)
+        # Only what was saved is throttled, not a batch rolled back on stale data or a host the database refused
+        await sync_hosts_batch(due, is_planner_scan=True, on_saved=lambda hosts: turbo_seen.mark_saved(hosts, now))
 
     return len(hosts_to_sync)
 

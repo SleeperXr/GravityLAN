@@ -158,6 +158,8 @@ def _open_command_channel(
     if not transport:
         return None
 
+    # A host that vanishes (power loss, dropped VPN) closes the channel instead of leaving the run waiting
+    transport.set_keepalive(30)
     channel = transport.open_session()
     channel.set_combine_stderr(True)  # combine stderr into stdout without allocating a PTY (avoids sudo TCSAFLUSH race)
     channel.exec_command(run_cmd)
@@ -194,16 +196,27 @@ async def _emit(output_callback: Callable[[str], Awaitable[None] | None], chunk:
         await result
 
 
+# Silence after which a run is given up. Long, because a kernel or DKMS build prints nothing for minutes
+OUTPUT_SILENCE_SECONDS = 3600
+
+
+class UpdateSilent(Exception):
+    """The update printed nothing for OUTPUT_SILENCE_SECONDS."""
+
+
 async def _pump_output(channel, sudo_password: str | None, output_callback) -> bool:
     """Stream the channel to ``output_callback`` until EOF or exit; True when sudo rejected the password.
 
     Only reads what recv_ready() reports as buffered, so it stays on the event loop. The fixed
     prompt marker is answered whenever it shows up, however late or localised.
+    Raises UpdateSilent when nothing has arrived for OUTPUT_SILENCE_SECONDS.
     """
     password_sent = False
     carry = ""
+    last_output = time.monotonic()
     while True:
         if channel.recv_ready():
+            last_output = time.monotonic()
             received = channel.recv(4096).decode("utf-8", errors="replace")
             if not received:
                 await _emit(output_callback, carry)
@@ -217,6 +230,11 @@ async def _pump_output(channel, sudo_password: str | None, output_callback) -> b
         elif channel.exit_status_ready() and not channel.recv_ready():
             await _emit(output_callback, carry)
             return False  # finished and nothing left to read
+        elif time.monotonic() - last_output > OUTPUT_SILENCE_SECONDS:
+            raise UpdateSilent(
+                f"No output for {OUTPUT_SILENCE_SECONDS // 60} minutes; GravityLAN stopped waiting. "
+                "The update may still be running on the host, check there."
+            )
         await asyncio.sleep(0.1)
 
 

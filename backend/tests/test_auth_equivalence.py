@@ -620,6 +620,7 @@ async def test_login_matches_for_every_stored_password_combination(db, audits):
 
 async def _change_outcome(fn, db, audits, master, admin, token_kind, current, new):
     await _seed_passwords(db, master, admin)
+    auth.reset_login_rate_limit()  # wrong passwords count since 0.8.2, see test_password_change
     session_store.delete_all_except(None)
     session = session_store.create_session(user_agent="UA1")
     session_store.create_session(user_agent="UA2")

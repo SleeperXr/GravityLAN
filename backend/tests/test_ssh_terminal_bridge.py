@@ -60,6 +60,8 @@ class Session:
 class Socket:
     """Hands out scripted frames, then stays silent; an exception in the script is raised."""
 
+    cookies: dict = {}
+
     def __init__(self, incoming=(), send_fails=False, close_fails=False):
         self.incoming = list(incoming)
         self.send_fails, self.close_fails = send_fails, close_fails

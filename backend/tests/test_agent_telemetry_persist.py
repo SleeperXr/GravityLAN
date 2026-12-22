@@ -1,6 +1,6 @@
 """app/services/agent_telemetry.py: report persistence (retry, device remap) and token-mismatch recovery."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -233,3 +233,52 @@ def test_aggregate_global_metrics_buckets_groups_into_15m_windows():
     assert points[1].avg_ram == 60.0
     assert points[1].data_points == 1
 
+
+
+async def test_overview_from_hourly_counts_matches_the_one_from_every_row(db):
+    """The database counts the reports per hour; loading all rows of the last 24 h gives the same overview."""
+    import random
+
+    rnd = random.Random(7)
+    now = datetime(2026, 12, 22, 18, 7, 11, tzinfo=timezone.utc)
+    cutoff = now - timedelta(hours=24)
+    ages = {1: timedelta(days=9), 2: timedelta(hours=5, minutes=20), 3: timedelta(minutes=3), 4: timedelta(days=9), 5: timedelta(hours=-1)}
+    devices = {i: Device(id=i, ip=f"192.0.2.{i}", display_name=f"d{i}") for i in ages}
+    tokens = {
+        i: AgentToken(device_id=i, token=f"sha256:{i}", is_active=True, last_seen=now.replace(tzinfo=None),
+                      created_at=(now - age).replace(tzinfo=None))
+        for i, age in ages.items()
+    }
+    times = {i: [rnd.uniform(-60, 26 * 3600) for _ in range(300)] for i in (1, 2, 3, 5)}  # 4 never reported
+    times[1] += [0, 3600, 24 * 3600]  # on the edges of the window and of an hour
+    db.add_all([*devices.values(), *tokens.values()])
+    db.add_all([
+        DeviceMetrics(device_id=i, timestamp=(now - timedelta(seconds=s)).replace(tzinfo=None),
+                      cpu_percent=round(rnd.uniform(0, 100), 1), ram_percent=10.0)
+        for i, seconds in times.items() for s in seconds
+    ])
+    await db.commit()
+
+    since = cutoff.replace(tzinfo=None)
+    rows = (await db.execute(
+        select(DeviceMetrics).where(DeviceMetrics.timestamp >= since)
+        .order_by(DeviceMetrics.device_id, DeviceMetrics.timestamp.desc())
+    )).scalars().all()
+    ids = list(ages)
+    from_rows = at.assemble_agents_overview_data(ids, devices, tokens, rows, {1: 5}, now, cutoff)
+    latest = await at.load_latest_metrics(db, ids, since)
+    counts = await at.load_hourly_report_counts(db, tokens, cutoff)
+
+    assert len(latest) == 4
+    assert at.assemble_agents_overview_data(ids, devices, tokens, latest, {1: 5}, now, cutoff, report_counts=counts) == from_rows
+
+
+async def test_hourly_counts_for_more_new_agents_than_sqlite_nests_conditions(db):
+    now = datetime(2026, 12, 22, 18, 0, tzinfo=timezone.utc)
+    ids = range(1, 1202)
+    tokens = {i: AgentToken(device_id=i, token=f"sha256:{i}", created_at=datetime(2026, 12, 22, 12, 0)) for i in ids}
+    db.add_all([Device(id=i, ip=f"10.0.{i // 256}.{i % 256}", display_name=f"d{i}") for i in ids])
+    db.add_all([DeviceMetrics(device_id=i, timestamp=datetime(2026, 12, 22, 13, 30), cpu_percent=1, ram_percent=1) for i in ids])
+    await db.commit()
+    counts = await at.load_hourly_report_counts(db, tokens, now - timedelta(hours=24))
+    assert len(counts) == 1201 and all(sum(c.samples for c in v) == 1 for v in counts.values())

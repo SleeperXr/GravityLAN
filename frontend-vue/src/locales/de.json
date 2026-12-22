@@ -88,6 +88,8 @@
     "settings": {
       "appearance": "Sprache & Darstellung",
       "timezone": "Zeitzone",
+      "load_failed": "Die gespeicherten Einstellungen konnten nicht geladen werden",
+      "not_loaded": "Die gespeicherten Einstellungen konnten nicht geladen werden. Es wurde nichts geändert; bitte versuche es gleich noch einmal.",
       "timezone_browser": "Wie dieser Browser: {{zone}}",
       "timezone_hint": "Gilt für alle Zeiten in GravityLAN, auch Logs und Diagramme. Jetzt: {{time}} ({{zone}})",
       "sections": "Abschnitte"

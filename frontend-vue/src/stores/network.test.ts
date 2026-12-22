@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import type { Device, ScanProgress } from '@/types';
 
@@ -10,13 +10,16 @@ const api = vi.hoisted(() => ({
   getScanStatus: vi.fn(),
   stopScan: vi.fn(),
 }));
-const socket = vi.hoisted(() => ({ onProgress: null as ((p: ScanProgress) => void) | null }));
+type FakeSocket = { readyState: number; close: () => void; onclose?: () => void; onopen?: () => void };
+const socket = vi.hoisted(() => ({ onProgress: null as ((p: ScanProgress) => void) | null, opened: [] as FakeSocket[] }));
 
 vi.mock('@/api/client', () => ({
   api,
   createScanSocket: vi.fn((cb: (p: ScanProgress) => void) => {
     socket.onProgress = cb;
-    return { readyState: 1, close: vi.fn() };
+    const opened: FakeSocket = { readyState: 1, close: vi.fn() };
+    socket.opened.push(opened);
+    return opened;
   }),
 }));
 
@@ -138,5 +141,62 @@ describe('network store', () => {
     await store.stopScan();
 
     expect(store.scanProgress?.status).toBe('cancelled');
+  });
+
+  describe('when the scan stream breaks', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      socket.opened.length = 0;
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it('opens it again and catches up, waiting longer while the server is away', async () => {
+      const store = useNetworkStore();
+      store.connectScanStream();
+      api.getScanStatus.mockRejectedValueOnce(new Error('away')).mockResolvedValue(progress('completed'));
+      socket.opened[0].onclose?.();
+
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(socket.opened).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(3900);
+      expect(socket.opened).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(socket.opened).toHaveLength(2);
+      expect(store.scanProgress?.status).toBe('completed');
+      expect(api.getDevices).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores an answer from before signing out and in again', async () => {
+      const store = useNetworkStore();
+      store.connectScanStream();
+      let answer: (value: unknown) => void = () => {};
+      api.getScanStatus.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      socket.opened[0].onclose?.();
+      await vi.advanceTimersByTimeAsync(2000);
+
+      store.disconnectScanStream();
+      store.connectScanStream();
+      store.scanProgress = progress('completed');
+      answer(progress('running'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(store.scanProgress?.status).toBe('completed');
+      expect(socket.opened).toHaveLength(2);
+    });
+
+    it('stays closed after signing out', async () => {
+      const store = useNetworkStore();
+      store.connectScanStream();
+      store.disconnectScanStream();
+      socket.opened[0].onclose?.();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(socket.opened).toHaveLength(1);
+
+      store.connectScanStream();
+      socket.opened[1].onclose?.();
+      store.disconnectScanStream();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(socket.opened).toHaveLength(2);
+      expect(api.getScanStatus).not.toHaveBeenCalled();
+    });
   });
 });

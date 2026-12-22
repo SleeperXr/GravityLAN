@@ -20,7 +20,7 @@ A device row is ``(name, ip, type, group, flags, services, agent profile)``:
 from dataclasses import dataclass, field
 
 # Agent version the demos report; older ones show up in the update center
-CURRENT_AGENT = "0.3.18"
+CURRENT_AGENT = "0.3.19"
 
 
 @dataclass

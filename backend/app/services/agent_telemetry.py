@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import Any, Dict
 
 from fastapi import HTTPException, WebSocket
-from sqlalchemy import select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import raiseload
@@ -505,6 +505,17 @@ def _is_agent_active(token: AgentToken, now: datetime, interval: int | None = No
     return is_token_reporting(token, interval, now)
 
 
+@dataclass(frozen=True)
+class ReportCount:
+    """How many reports a device sent in one stretch of time, counted by the database.
+
+    Stands in for that many metric rows in the coverage calculation (see _window_coverage).
+    """
+
+    timestamp: datetime
+    samples: int
+
+
 def _metric_naive_utc(m) -> datetime:
     ts = m.timestamp
     return ensure_utc(ts).replace(tzinfo=None) if getattr(ts, "tzinfo", None) else ts
@@ -521,7 +532,7 @@ def _window_coverage(start: datetime, end: datetime, metrics: list, eff_interval
         return None
     start_naive = start.replace(tzinfo=None)
     end_naive = end.replace(tzinfo=None)
-    count = sum(1 for m in metrics if start_naive <= _metric_naive_utc(m) < end_naive)
+    count = sum(getattr(m, "samples", 1) for m in metrics if start_naive <= _metric_naive_utc(m) < end_naive)
     if count == 0:
         return None
     expected = (end - start).total_seconds() / eff_interval
@@ -640,6 +651,72 @@ def _group_by_device(metrics: list[DeviceMetrics]) -> dict[int, list[DeviceMetri
     return grouped
 
 
+async def load_latest_metrics(db: AsyncSession, device_ids: list[int], since: datetime) -> list[DeviceMetrics]:
+    """The newest report of each device since ``since`` (naive UTC)."""
+    newest = (
+        select(DeviceMetrics.device_id, func.max(DeviceMetrics.timestamp).label("ts"))
+        .where(DeviceMetrics.device_id.in_(device_ids), DeviceMetrics.timestamp >= since)
+        .group_by(DeviceMetrics.device_id)
+        .subquery()
+    )
+    res = await db.execute(
+        select(DeviceMetrics)
+        .join(newest, and_(DeviceMetrics.device_id == newest.c.device_id, DeviceMetrics.timestamp == newest.c.ts))
+        .order_by(DeviceMetrics.device_id, DeviceMetrics.id.desc())
+    )
+    return list(res.scalars().all())
+
+
+async def load_hourly_report_counts(
+    db: AsyncSession, token_map: dict[int, AgentToken], cutoff_24h: datetime,
+) -> dict[int, list[ReportCount]]:
+    """Reports per device in each of the 24 hours from ``cutoff_24h`` on, counted by the database.
+
+    Reports from before a token was registered are left out, as in _compute_uptime_pct. Loading
+    the rows instead (2,880 per agent at the default interval) blocked the event loop for up to a
+    second with 20 agents.
+    """
+    start = ensure_utc(cutoff_24h).replace(tzinfo=None)
+    edges = [start + timedelta(hours=h) for h in range(25)]
+    births = {
+        device_id: ensure_utc(token.created_at).replace(tzinfo=None)
+        for device_id, token in token_map.items() if token.created_at
+    }
+    device_ids = list(token_map)
+    counts: dict[int, list[ReportCount]] = {}
+    # In portions: SQLite allows expressions only 1,000 levels deep, and each new token adds a condition
+    for first in range(0, len(device_ids), 200):
+        counts.update(await _count_reports_per_hour(db, device_ids[first:first + 200], edges, births))
+    return counts
+
+
+async def _count_reports_per_hour(
+    db: AsyncSession, device_ids: list[int], edges: list[datetime], births: dict[int, datetime],
+) -> dict[int, list[ReportCount]]:
+    """The reports of ``device_ids`` between each two ``edges``, from the registration in ``births`` on."""
+    ts = DeviceMetrics.timestamp
+    hours = [
+        func.sum(case((and_(ts >= edges[h], ts < edges[h + 1]), 1), else_=0)) for h in range(24)
+    ]
+    registered_since = [
+        or_(DeviceMetrics.device_id != device_id, ts >= birth)
+        for device_id in device_ids if (birth := births.get(device_id)) and birth > edges[0]
+    ]
+    res = await db.execute(
+        select(DeviceMetrics.device_id, *hours)
+        .where(DeviceMetrics.device_id.in_(device_ids), ts >= edges[0], ts < edges[24], *registered_since)
+        .group_by(DeviceMetrics.device_id)
+    )
+    return {
+        row[0]: [
+            # An hour the token was registered in only counts from then on
+            ReportCount(max(edges[h], births.get(row[0], edges[h])), int(count))
+            for h, count in enumerate(row[1:]) if count
+        ]
+        for row in res.all()
+    }
+
+
 def assemble_agents_overview_data(
     device_ids: list[int],
     device_map: dict[int, Device],
@@ -649,8 +726,15 @@ def assemble_agents_overview_data(
     now: datetime,
     cutoff_24h: datetime,
     intervals: dict[int, int] | None = None,
+    *,
+    report_counts: dict[int, list[ReportCount]] | None = None,
 ) -> tuple[list[AgentSummary], int, int, int, float, float]:
-    """Aggregate metrics and calculate averages for all agent devices in one pass."""
+    """Aggregate metrics and calculate averages for all agent devices in one pass.
+
+    ``all_24h_metrics`` holds the reports of the last 24 h, newest first per device. With
+    ``report_counts`` (load_hourly_report_counts) it only needs the newest report of each device,
+    and the coverage comes from the counts.
+    """
     metrics_by_device = _group_by_device(all_24h_metrics)
     intervals = intervals or {}
     totals = _OverviewTotals()
@@ -668,8 +752,9 @@ def assemble_agents_overview_data(
             m_count = total_count_map.get(device_id, 0)
             totals.authorized_count += 1
             totals.total_metrics_count += m_count
-            uptime_pct = _compute_uptime_pct(token, now, cutoff_24h, device_metrics_24h, interval)
-            uptime_history = _compute_uptime_history(token, now, cutoff_24h, device_metrics_24h, interval)
+            reports = device_metrics_24h if report_counts is None else report_counts.get(device_id, [])
+            uptime_pct = _compute_uptime_pct(token, now, cutoff_24h, reports, interval)
+            uptime_history = _compute_uptime_history(token, now, cutoff_24h, reports, interval)
 
         last_m = next(iter(device_metrics_24h), None)
         is_active = _is_agent_active(token, now, interval)

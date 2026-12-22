@@ -180,6 +180,11 @@ async def _validate_profile(db: AsyncSession, profile: SshProfile) -> None:
     await _validate_profile_auth(db, profile)
 
 
+def discard_tickets() -> None:
+    """Drop every ticket not used yet: whoever still wants the terminal connects again."""
+    _tickets.clear()
+
+
 def _purge_expired_tickets() -> None:
     now = time.monotonic()
     for token in [t for t, entry in _tickets.items() if now - entry.created > TICKET_TTL_SECONDS]:

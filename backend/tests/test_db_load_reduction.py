@@ -52,7 +52,12 @@ def turbo(monkeypatch, db):
     monkeypatch.setattr(planner, "get_local_arp_table", lambda: dict(state["table"]))
     monkeypatch.setattr(planner, "get_linux_stale_ips", lambda: set())
     monkeypatch.setattr(planner.time, "monotonic", lambda: state["now"])
-    sync_mock = AsyncMock(side_effect=lambda hosts, **kw: [object() for _ in hosts])
+
+    def save(hosts, *, on_saved, **kw):
+        on_saved(hosts)
+        return [object() for _ in hosts]
+
+    sync_mock = AsyncMock(side_effect=save)
     monkeypatch.setattr("app.scanner.sync.sync_hosts_batch", sync_mock)
     return sync_mock, state
 

@@ -6,6 +6,10 @@ import type { Device, DeviceGroup, MacConflictGroup, ScanProgress, Subnet } from
 /** Scan states that mean the scan is still going (the backend sends 'devices_updated' mid-scan). */
 export const SCAN_ACTIVE: ScanProgress['status'][] = ['running', 'discovering', 'identifying', 'devices_updated'];
 
+/** Pause before the scan stream is opened again after it broke; doubles while the server stays away */
+const RECONNECT_MIN_MS = 2_000;
+const RECONNECT_MAX_MS = 60_000;
+
 /** Inventory shared by the dashboard, the sidebar counts and the editors. */
 export const useNetworkStore = defineStore('network', () => {
   const devices = ref<Device[]>([]);
@@ -21,6 +25,8 @@ export const useNetworkStore = defineStore('network', () => {
   const lastUpdated = ref<Date | null>(null);
   const scanProgress = ref<ScanProgress | null>(null);
   let scanSocket: WebSocket | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let reconnectDelay = RECONNECT_MIN_MS;
   let inflight: Promise<void> | null = null;
 
   const totalCount = computed(() => devices.value.length);
@@ -101,16 +107,49 @@ export const useNetworkStore = defineStore('network', () => {
 
   function connectScanStream() {
     if (scanSocket && scanSocket.readyState <= WebSocket.OPEN) return;
-    scanSocket = createScanSocket((progress) => {
+    clearTimeout(reconnectTimer);
+    const socket = createScanSocket((progress) => {
       scanProgress.value = progress;
       const status = String(progress.status).toLowerCase();
       if (status === 'completed' || status === 'devices_updated') void loadData(true);
     });
+    scanSocket = socket;
+    socket.onopen = () => (reconnectDelay = RECONNECT_MIN_MS);
+    socket.onclose = () => {
+      if (scanSocket !== socket) return; // closed on purpose, or already replaced
+      scanSocket = null;
+      scheduleReconnect();
+    };
+  }
+
+  /** The stream broke (server restart, sleeping laptop): open it again, with what was missed meanwhile. */
+  function scheduleReconnect() {
+    clearTimeout(reconnectTimer);
+    const timer = setTimeout(async () => {
+      let current: ScanProgress;
+      try {
+        // Asked first: with an expired session this shows the login screen instead of retrying for good
+        current = await api.getScanStatus();
+      } catch {
+        if (reconnectTimer === timer) scheduleReconnect();
+        return;
+      }
+      if (reconnectTimer !== timer) return; // signed out meanwhile, perhaps in again
+      scanProgress.value = current;
+      connectScanStream();
+      void loadData(true);
+    }, reconnectDelay);
+    reconnectTimer = timer;
+    reconnectDelay = Math.min(reconnectDelay * 2, RECONNECT_MAX_MS);
   }
 
   function disconnectScanStream() {
-    scanSocket?.close();
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+    reconnectDelay = RECONNECT_MIN_MS;
+    const socket = scanSocket;
     scanSocket = null;
+    socket?.close();
   }
 
   return {

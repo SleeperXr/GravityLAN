@@ -15,6 +15,7 @@ from fastapi import (
     Depends,
     Header,
     HTTPException,
+    Query,
     Request,
     WebSocket,
     WebSocketDisconnect,
@@ -55,6 +56,7 @@ from app.services.enrollment_service import enrollment_store
 from app.services.telemetry_query import load_metric_points
 from app.services.telemetry_store import get_retention
 from app.services.session_service import has_browser_session
+from app.services.stream_revocation import close_if_revoked
 from app.services.ssh_credentials import StoredLoginError, resolve_key_profile, resolve_stored_key
 
 logger = logging.getLogger(__name__)
@@ -85,6 +87,8 @@ from app.services.agent_telemetry import (  # noqa: F401
     _compute_uptime_history,
     _build_agent_summary,
     assemble_agents_overview_data,
+    load_hourly_report_counts,
+    load_latest_metrics,
     aggregate_global_metrics_buckets,
 )
 from app.services.agent_scripts import (  # noqa: F401 - re-exported, see above
@@ -252,9 +256,8 @@ async def get_agents_overview(
 ) -> AgentsOverviewResponse:
     """Get a summary of all agents for the Agents Tab.
 
-    Optimized to use 2 bulk queries instead of N×27 sequential queries.
-    Pre-fetches latest metrics and 24-hour hourly counts in one pass each,
-    then assembles the response in Python.
+    A few bulk queries for all agents: the newest report, the reports per hour of the last
+    24 hours and the total, counted by the database instead of loading every report.
     """
     now = datetime.now(timezone.utc)
     cutoff_24h = now - timedelta(hours=24)
@@ -277,16 +280,9 @@ async def get_agents_overview(
     token_map = {d.id: t for d, t in results}
     device_map = {d.id: d for d, _ in results}
 
-    # 2. Bulk-fetch all metrics for all agents in last 24h (single query)
-    metrics_res = await db.execute(
-        select(DeviceMetrics)
-        .where(
-            DeviceMetrics.device_id.in_(device_ids),
-            DeviceMetrics.timestamp >= cutoff_24h.replace(tzinfo=None)
-        )
-        .order_by(DeviceMetrics.device_id, DeviceMetrics.timestamp.desc())
-    )
-    all_24h_metrics = metrics_res.scalars().all()
+    # 2. The newest report of each agent, and how many it sent per hour in the last 24h
+    latest_metrics = await load_latest_metrics(db, device_ids, cutoff_24h.replace(tzinfo=None))
+    report_counts = await load_hourly_report_counts(db, token_map, cutoff_24h)
 
     # 3. Bulk-count total metrics per device (single query)
     total_count_res = await db.execute(
@@ -297,8 +293,8 @@ async def get_agents_overview(
     total_count_map: dict[int, int] = {row.device_id: row.cnt for row in total_count_res.all()}
 
     agents_list, n, active_count, total_metrics_count, avg_cpu, avg_ram = assemble_agents_overview_data(
-        device_ids, device_map, token_map, all_24h_metrics, total_count_map, now, cutoff_24h,
-        intervals=await load_intervals(db),
+        device_ids, device_map, token_map, latest_metrics, total_count_map, now, cutoff_24h,
+        intervals=await load_intervals(db), report_counts=report_counts,
     )
     return AgentsOverviewResponse(
         agents=agents_list,
@@ -398,7 +394,7 @@ async def get_agent_status(
 @router.get("/metrics/{device_id}", response_model=MetricsHistoryResponse, dependencies=[policy(scope="agent:read")])
 async def get_metrics_history(
     device_id: int, 
-    limit: int = 60, 
+    limit: int = Query(60, ge=1, le=5000),
     range: str | None = None,
     db: AsyncSession = Depends(get_db),
     current_admin: str = Depends(get_current_admin)
@@ -797,7 +793,9 @@ async def agent_websocket(websocket: WebSocket, device_id: int):
     if device_id not in _ws_subscribers:
         _ws_subscribers[device_id] = set()
     _ws_subscribers[device_id].add(websocket)
-    
+    if await close_if_revoked(websocket, lambda: _ws_subscribers.get(device_id, set()).discard(websocket)):
+        return
+
     try:
         if device_id in _latest_metrics:
             await websocket.send_json({"type": "metrics", "data": _latest_metrics[device_id]})
