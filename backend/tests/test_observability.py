@@ -85,6 +85,10 @@ def test_polling_filter():
     )
     assert polling_filter.filter(rec1) is False
 
+    # A change is not polling: a deleted or edited device shows in the log
+    for method in ("POST", "PATCH", "DELETE"):
+        assert polling_filter.filter(make_record(template, ("127.0.0.1:12345", method, "/api/devices/5", "1.1", 200))) is True
+
     # 2. Error access log of a polling endpoint (e.g. 500 status) -> Should NOT be suppressed (return True)
     rec2 = make_record(
         template,

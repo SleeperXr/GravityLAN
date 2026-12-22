@@ -59,6 +59,9 @@ class PollingFilter(logging.Filter):
         # Never filter out warnings or errors (status >= 400)
         if status_code is not None and status_code >= 400:
             return True
+        # Only reads are polled: a device that was changed or deleted belongs in the log
+        if status_code is not None and record.args[1] not in ("GET", "HEAD"):
+            return True
         msg = record.getMessage()
         if status_code is None and any(marker in msg for marker in _ERROR_MARKERS):
             return True

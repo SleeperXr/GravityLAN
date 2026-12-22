@@ -582,3 +582,17 @@ def test_an_apt_update_that_times_out_closes_local_channel(monkeypatch):
     chan = Hanging()
     assert ps._read_apt_update(chan, "pw") == ("", False)
     assert chan.closed
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_stays_silent_is_given_up(monkeypatch):
+    class Silent:
+        def recv_ready(self):
+            return False
+
+        def exit_status_ready(self):
+            return False
+
+    monkeypatch.setattr(ps, "OUTPUT_SILENCE_SECONDS", 0.05)
+    with pytest.raises(ps.UpdateSilent, match="may still be running"):
+        await asyncio.wait_for(ps._pump_output(Silent(), None, lambda text: None), 5)
