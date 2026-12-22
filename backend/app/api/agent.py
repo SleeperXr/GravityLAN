@@ -282,7 +282,7 @@ async def get_agents_overview(
 
     # 2. The newest report of each agent, and how many it sent per hour in the last 24h
     latest_metrics = await load_latest_metrics(db, device_ids, cutoff_24h.replace(tzinfo=None))
-    report_counts = await load_hourly_report_counts(db, token_map, cutoff_24h)
+    report_counts = await load_hourly_report_counts(db, device_ids, cutoff_24h)
 
     # 3. Bulk-count total metrics per device (single query)
     total_count_res = await db.execute(
