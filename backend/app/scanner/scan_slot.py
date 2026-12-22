@@ -25,11 +25,17 @@ REQUESTED = "requested"
 PREEMPT_WAIT_SECONDS = 15.0
 
 
+class ScanCancel(asyncio.Event):
+    """The cancel event of a scan; ``preempted`` when a requested scan took its place, not the Stop button."""
+
+    preempted = False
+
+
 class ScanSlot:
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._kind: str | None = None
-        self._cancel: asyncio.Event | None = None
+        self._cancel: ScanCancel | None = None
         self._released = asyncio.Event()
         self._released.set()
 
@@ -38,13 +44,13 @@ class ScanSlot:
         """Who holds the slot: SCHEDULED, REQUESTED or None."""
         return self._kind
 
-    def _take(self, kind: str) -> asyncio.Event:
+    def _take(self, kind: str) -> ScanCancel:
         self._kind = kind
-        self._cancel = asyncio.Event()
+        self._cancel = ScanCancel()
         self._released.clear()
         return self._cancel
 
-    async def try_acquire(self, kind: str) -> asyncio.Event | None:
+    async def try_acquire(self, kind: str) -> ScanCancel | None:
         """Take the slot; the scan's cancel event, or None when it is taken and stays taken.
 
         A REQUESTED scan stops a SCHEDULED holder and waits for it (up to PREEMPT_WAIT_SECONDS).
@@ -55,6 +61,7 @@ class ScanSlot:
             if kind != REQUESTED or self._kind != SCHEDULED:
                 return None
             logger.info("Scan slot: stopping the scheduled scan for a requested one")
+            self._cancel.preempted = True
             self._cancel.set()
             released = self._released
         try:

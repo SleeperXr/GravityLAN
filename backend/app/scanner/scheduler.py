@@ -21,6 +21,9 @@ RETENTION_CHECK_SECONDS = 3600
 # Proxmox VE guest names (Settings > Proxmox VE)
 PROXMOX_SYNC_SECONDS = 300
 
+# A full scan that found another scan running, or had to make way for one, tries again after this
+FULL_SCAN_RETRY_SECONDS = 60
+
 def _get_auto_scan_subnets():
     """Backwards-compatible alias for :func:`app.scanner.utils.get_auto_scan_subnets`."""
     return get_auto_scan_subnets()
@@ -50,22 +53,29 @@ async def _get_scan_subnets(db, auto_subnets: list[str]) -> list[str]:
     """Return the enabled subnets of the Subnet table, falling back to auto-detected local subnets."""
     return await get_enabled_subnets(db) or auto_subnets
 
-async def _run_in_scan_slot(label: str, scan) -> None:
+async def _run_in_scan_slot(label: str, scan) -> bool:
     """Run a scheduled subnet scan only while no other scan does (see app.scanner.scan_slot).
 
     ``scan(cancel_event)`` is skipped when the slot is taken; a scan someone starts meanwhile
     stops it (ScanCancelled), and the round simply ends.
+
+    Returns False when another scan got in the way, so a caller with a long interval can try again
+    soon. A scan someone stopped with the Stop button counts as done.
     """
     cancel = await scan_slot.try_acquire(SCHEDULED)
     if cancel is None:
         logger.info("%s skipped: another scan is running", label)
-        return
+        return False
     try:
         await scan(cancel)
     except ScanCancelled:
-        logger.info("%s stopped to make way for a requested scan", label)
+        if cancel.preempted:
+            logger.info("%s stopped to make way for a requested scan", label)
+            return False
+        logger.info("%s stopped", label)
     finally:
         await scan_slot.release(cancel)
+    return True
 
 
 class ScanScheduler:
@@ -136,15 +146,19 @@ class ScanScheduler:
                     subnets = await _get_scan_subnets(db, _get_auto_scan_subnets()) if interval > 0 else []
 
                 if interval > 0:
+                    pause = interval * 60
                     logger.info(f"Scheduled scan starting (Interval: {interval}m)")
                     if subnets:
                         logger.info(f"Scheduled Full Scan (Dashboard) starting for: {subnets}")
-                        await _run_in_scan_slot(
+                        done = await _run_in_scan_slot(
                             "Scheduled full scan", lambda cancel: run_dashboard_scan(subnets, cancel_event=cancel)
                         )
+                        if not done:
+                            # With a long interval (a day, a week) the scan would otherwise silently not happen
+                            pause = min(pause, FULL_SCAN_RETRY_SECONDS)
 
                     # Wait for the next interval
-                    await asyncio.sleep(interval * 60)
+                    await asyncio.sleep(pause)
                 else:
                     await asyncio.sleep(60)
 
