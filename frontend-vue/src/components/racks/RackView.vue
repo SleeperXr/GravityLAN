@@ -368,12 +368,23 @@ function updateItemInState(itemId: number, patch: Partial<RackItem>) {
   cabling.value = { ...cabling.value, items: cabling.value.items.map((i) => (i.id === itemId ? { ...i, ...patch } : i)) };
 }
 
+/** Shows a device's change at once and saves it; when the save fails, the device goes back to where it was. */
+async function saveDevice(deviceId: number, patch: Partial<Pick<Device, 'rack_id' | 'rack_unit' | 'rack_height'>>) {
+  const device = props.devices.find((d) => d.id === deviceId);
+  const before = device && { rack_id: device.rack_id, rack_unit: device.rack_unit, rack_height: device.rack_height };
+  store.patchDevice(deviceId, patch);
+  try {
+    await api.updateDevice(deviceId, patch);
+  } catch (err) {
+    if (before) store.patchDevice(deviceId, before);
+    throw err;
+  }
+}
+
 /** Saves where an entry is; a device can come from another rack or from no rack */
 async function savePlace(entry: RackEntry, rackId: number | null, unit: number | null) {
   if (entry.kind === 'device') {
-    const patch = { rack_id: rackId, rack_unit: unit, rack_height: entry.height };
-    store.patchDevice(entry.id, patch);
-    await api.updateDevice(entry.id, patch);
+    await saveDevice(entry.id, { rack_id: rackId, rack_unit: unit, rack_height: entry.height });
   } else {
     await api.updateRackItem(entry.id, { rack_unit: unit });
     updateItemInState(entry.id, { rack_unit: unit });
@@ -484,8 +495,7 @@ function nudge(key: string, delta: number) {
 
 async function saveEntryHeight(entry: RackEntry, height: number) {
   if (entry.kind === 'device') {
-    store.patchDevice(entry.id, { rack_height: height });
-    await api.updateDevice(entry.id, { rack_height: height });
+    await saveDevice(entry.id, { rack_height: height });
   } else {
     await api.updateRackItem(entry.id, { rack_height: height });
     updateItemInState(entry.id, { rack_height: height });

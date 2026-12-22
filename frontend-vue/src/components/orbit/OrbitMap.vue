@@ -389,6 +389,11 @@ function onCanvasDoubleClick() {
 async function ensureCustom() {
   if (appearance.orbitCustom) return;
   const shown = new Map(positions.value);
+  if (!appearance.ready) {
+    // Whether the map has an arrangement of its own is not known yet; the automatic layout must not replace it
+    await appearance.load();
+    if (!appearance.ready || appearance.orbitCustom) return;
+  }
   await Promise.all(
     [...shown].map(([id, p]) => {
       store.patchDevice(id, { topology_x: p.x, topology_y: p.y });

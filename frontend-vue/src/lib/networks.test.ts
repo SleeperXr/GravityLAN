@@ -39,6 +39,7 @@ describe('networkColor', () => {
   });
 
   it('saves a palette pick as a reference and clears an invalid one', async () => {
+    api.getSettings.mockResolvedValue({});
     const appearance = useAppearance();
     await appearance.setLineColor(3, 'line:4');
     expect(appearance.lineColors).toEqual({ '3': 'line:4' });
