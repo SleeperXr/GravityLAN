@@ -9,7 +9,7 @@ import sys
 import types
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, mock_open, patch
 
 import pytest
 
@@ -554,6 +554,7 @@ def test_disk_metrics_statvfs_fallback(agent_mod, monkeypatch):
             f_files=1000,
             f_bavail=8 * 1024**3 // 4096,
         ),
+        stat=lambda p: SimpleNamespace(st_dev=1),
         getenv=agent_mod.os.getenv,
     )
     monkeypatch.setattr(agent_mod, "os", fake_os)
@@ -581,6 +582,81 @@ def test_disk_metrics_skips_unreadable(agent_mod, monkeypatch):
     config.disk_paths = ["/nope"]
 
     assert agent_mod.DiskMetrics().collect(config) == []
+
+
+def _fake_disks(agent_mod, monkeypatch, disks):
+    """Collect with disks {path: (device number, percent used)}, all of the same size."""
+    def statvfs(path):
+        return SimpleNamespace(f_blocks=1_000_000, f_frsize=4096, f_files=65536,
+                               f_bavail=1_000_000 * (100 - disks[path][1]) // 100)
+
+    monkeypatch.setattr(agent_mod, "_collect_zfs_stats", lambda: {})
+    monkeypatch.setattr(agent_mod, "_btrfs_sources", dict)
+    monkeypatch.setattr(agent_mod, "os", SimpleNamespace(
+        statvfs=statvfs, stat=lambda path: SimpleNamespace(st_dev=disks[path][0]), getenv=agent_mod.os.getenv,
+    ))
+    config = _make_config(agent_mod)
+    config.disk_paths = list(disks)
+    return [(d["path"], d["percent"]) for d in agent_mod.DiskMetrics().collect(config)]
+
+
+def test_disks_of_the_same_size_are_all_reported(agent_mod, monkeypatch):
+    disks = {"/": (1, 5), "/mnt/disk1": (2, 50), "/mnt/disk2": (3, 97)}
+    assert _fake_disks(agent_mod, monkeypatch, disks) == [("/", 5.0), ("/mnt/disk1", 50.0), ("/mnt/disk2", 97.0)]
+
+
+def test_a_second_mount_of_one_filesystem_is_reported_once(agent_mod, monkeypatch):
+    disks = {"/": (1, 5), "/data": (2, 50), "/data-again": (2, 50)}
+    assert _fake_disks(agent_mod, monkeypatch, disks) == [("/", 5.0), ("/data", 50.0)]
+
+
+def test_btrfs_subvolumes_are_one_filesystem(agent_mod, monkeypatch):
+    monkeypatch.setattr(agent_mod, "_statvfs_with_timeout", lambda path: (
+        SimpleNamespace(f_blocks=100, f_frsize=4096, f_bavail=50), {"/": 40, "/home": 41}[path]
+    ))
+    seen = set()
+    sources = {"/": "/dev/sda2", "/home": "/dev/sda2"}
+    assert agent_mod._path_usage("/", {}, seen, sources) is not None
+    assert agent_mod._path_usage("/home", {}, seen, sources) is None
+
+
+def test_ram_disks_are_not_discovered_as_disks(agent_mod, monkeypatch):
+    mounts = "/dev/sda1 / ext4 rw 0 0\ntmpfs /mnt/remotes tmpfs rw 0 0\n/dev/md1 /mnt/disk1 xfs rw 0 0\n"
+    monkeypatch.setattr("builtins.open", mock_open(read_data=mounts))
+    assert agent_mod._discover_mount_targets(["/"]) == {"/", "/mnt/disk1"}
+
+
+def test_a_hanging_share_is_skipped_until_it_answers_again(agent_mod, monkeypatch):
+    server_back = agent_mod.threading.Event()
+    asked = []
+
+    def statvfs(path):
+        asked.append(path)
+        if path == "/mnt/share":
+            server_back.wait(5)
+        return SimpleNamespace(f_blocks=100, f_frsize=1024**3, f_files=1, f_bavail=50)
+
+    monkeypatch.setattr(agent_mod, "DISK_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(agent_mod, "_hanging_paths", {})
+    monkeypatch.setattr(agent_mod, "_collect_zfs_stats", lambda: {})
+    monkeypatch.setattr(agent_mod, "_btrfs_sources", dict)
+    monkeypatch.setattr(agent_mod, "os", SimpleNamespace(
+        statvfs=statvfs, stat=lambda path: SimpleNamespace(st_dev=path), getenv=agent_mod.os.getenv,
+    ))
+    config = _make_config(agent_mod)
+    config.disk_paths = ["/", "/mnt/share"]
+
+    def collect():
+        return [d["path"] for d in agent_mod.DiskMetrics().collect(config)]
+
+    try:
+        assert collect() == ["/"]
+        assert collect() == ["/"]
+        assert asked.count("/mnt/share") == 1  # no second thread while the first one waits
+    finally:
+        server_back.set()
+    agent_mod._hanging_paths["/mnt/share"].join(5)
+    assert collect() == ["/", "/mnt/share"]
 
 
 # --- ReportSender / Orchestrator --------------------------------------------
@@ -680,6 +756,7 @@ def test_orchestrator_collect_all(agent_mod, monkeypatch):
             f_files=1000,
             f_bavail=8 * 1024**3 // 4096,
         ),
+        stat=lambda p: SimpleNamespace(st_dev=1),
         getenv=agent_mod.os.getenv,
     )
     monkeypatch.setattr(agent_mod, "os", fake_os)

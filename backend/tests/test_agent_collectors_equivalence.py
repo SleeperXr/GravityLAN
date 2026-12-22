@@ -149,7 +149,8 @@ def old_disk(agent, config):
                 used = z["used"]
             else:
                 st = agent.os.statvfs(path)
-                fs_id = f"{st.f_blocks}-{st.f_files}"
+                # 0.3.19: the device number; before, two disks of one size counted as one
+                fs_id = agent.os.stat(path).st_dev
                 if fs_id in seen_devices and path != "/":
                     continue
                 seen_devices.add(fs_id)
@@ -359,7 +360,7 @@ DISK_PATHS = (".", "/", "/data", "/mnt/a", "/mnt/b", "/tank")
 FILESYSTEMS = (
     SimpleNamespace(f_blocks=0, f_files=0, f_frsize=4096, f_bavail=0),
     SimpleNamespace(f_blocks=2_621_440, f_files=1000, f_frsize=4096, f_bavail=2_097_152),
-    SimpleNamespace(f_blocks=2_621_440, f_files=1000, f_frsize=512, f_bavail=1000),  # same id as the one before
+    SimpleNamespace(f_blocks=2_621_440, f_files=1000, f_frsize=512, f_bavail=1000),  # same device as the one before
     SimpleNamespace(f_blocks=5_242_880, f_files=7, f_frsize=4096, f_bavail=0),
     PermissionError("denied"),
     OSError("gone"),
@@ -394,7 +395,12 @@ def test_disk_collect_matches(agent, monkeypatch, seed):
         calls.append(("discover", list(default_paths)))
         return set(default_paths) | discovered
 
-    monkeypatch.setattr(agent, "os", SimpleNamespace(statvfs=statvfs))
+    # The third entry is another mount of the second one's filesystem
+    device_of = {id(fs): number for number, fs in enumerate(FILESYSTEMS)}
+    device_of[id(FILESYSTEMS[2])] = device_of[id(FILESYSTEMS[1])]
+    stat = lambda path: SimpleNamespace(st_dev=device_of[id(vfs[path])])
+    monkeypatch.setattr(agent, "os", SimpleNamespace(statvfs=statvfs, stat=stat))
+    monkeypatch.setattr(agent, "_btrfs_sources", dict)
     monkeypatch.setattr(agent, "_collect_zfs_stats", zfs_stats)
     monkeypatch.setattr(agent, "_discover_mount_targets", discover)
     config = SimpleNamespace(disk_paths=disk_paths)
