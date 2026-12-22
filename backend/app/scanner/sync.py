@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from sqlalchemy import delete, func, inspect, or_, select
-from sqlalchemy.exc import MultipleResultsFound, OperationalError
+from sqlalchemy.exc import IntegrityError, MultipleResultsFound, OperationalError, PendingRollbackError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.database import async_session
@@ -277,20 +277,23 @@ def _batch_index(db) -> BatchIndex | None:
     return db.info.get(_INDEX_KEY)
 
 
-async def _sync_batch_once(hosts: list[dict]) -> tuple[str, list, "SyncContext"]:
-    """Apply ``hosts`` in one new session and commit; returns (commit outcome, results, context)."""
+async def _sync_batch_once(hosts: list[dict], batch_macs: dict | None = None) -> tuple[str, list, "SyncContext"]:
+    """Apply ``hosts`` in one new session and commit; returns (commit outcome, results, context).
+
+    ``batch_macs`` are the MACs seen per address in the whole pass, when ``hosts`` is only a part of it.
+    """
     async with async_session() as db:
         try:
-            return await _sync_batch_indexed(db, hosts)
+            return await _sync_batch_indexed(db, hosts, batch_macs)
         finally:
             db.info.pop(_INDEX_KEY, None)
 
 
-async def _sync_batch_indexed(db, hosts: list[dict]) -> tuple[str, list, "SyncContext"]:
+async def _sync_batch_indexed(db, hosts: list[dict], batch_macs: dict | None = None) -> tuple[str, list, "SyncContext"]:
     """The batch itself, with the BatchIndex in ``db.info`` for the lookups."""
     results = []
     ctx = await load_sync_context(db)
-    ctx.batch_macs_by_ip = collect_usable_macs_by_ip(hosts)
+    ctx.batch_macs_by_ip = collect_usable_macs_by_ip(hosts) if batch_macs is None else batch_macs
     ctx.open_conflict_ids = await devices_with_open_conflicts(db)
     db.info[_INDEX_KEY] = await BatchIndex.load(db)
     for position, host in enumerate(hosts, start=1):
@@ -304,20 +307,28 @@ async def _sync_batch_indexed(db, hosts: list[dict]) -> tuple[str, list, "SyncCo
                 raise
             await db.rollback()
             return "locked", [], ctx
-        except Exception:
+        except (IntegrityError, PendingRollbackError):
+            # The session is unusable after a failed flush, so the rest of the batch would be lost too
+            raise
+        except Exception as e:
             # Nothing of the host itself (address, MAC, names) and nothing of the error built
-            # from it goes into the log, only where in the batch it was
-            logger.error("Sync: Failed to process host %d of %d in the batch; it was skipped", position, len(hosts))
+            # from it goes into the log, only its type and where in the batch it was
+            logger.error(
+                "Sync: Failed to process host %d of %d in the batch (%s); it was skipped",
+                position, len(hosts), type(e).__name__,
+            )
 
     outcome = await commit_or_discard(db)
     return outcome, results, ctx
 
 
-async def _sync_batch_with_retry(hosts: list[dict]) -> tuple[bool, list, "SyncContext"]:
+async def _sync_batch_with_retry(
+    hosts: list[dict], batch_macs: dict | None = None
+) -> tuple[bool, list, "SyncContext"]:
     """Redo the whole batch while the database is locked; raises once the attempts run out."""
     for attempt in range(BATCH_ATTEMPTS):
         try:
-            outcome, results, ctx = await _sync_batch_once(hosts)
+            outcome, results, ctx = await _sync_batch_once(hosts, batch_macs)
         except OperationalError as e:
             # The reads that load the context can meet a busy database too; the session of
             # this attempt is closed by then, the next one starts fresh
@@ -332,6 +343,39 @@ async def _sync_batch_with_retry(hosts: list[dict]) -> tuple[bool, list, "SyncCo
     raise OperationalError("sync_hosts_batch", None, Exception("database is locked"))
 
 
+async def _sync_hosts_singly(hosts: list[dict]) -> tuple[bool, list, list]:
+    """Save each host in a transaction of its own; returns (any saved, results, pending webhooks).
+
+    The fallback for a batch the database refused: one host that breaks a constraint must not
+    cost the others their sighting, or the whole subnet counts as missed.
+    """
+    batch_macs = collect_usable_macs_by_ip(hosts)
+    any_saved, results, webhooks = False, [], []
+    for position, host in enumerate(hosts, start=1):
+        try:
+            committed, saved, ctx = await _sync_batch_with_retry([host], batch_macs)
+        except (IntegrityError, PendingRollbackError) as e:
+            logger.error(
+                "Sync: Failed to save host %d of %d (%s); it was skipped", position, len(hosts), type(e).__name__
+            )
+            continue
+        if committed:
+            any_saved = True
+            results.extend(saved)
+            webhooks.extend(ctx.pending_webhooks)
+    return any_saved, results, webhooks
+
+
+async def _save_hosts(hosts: list[dict]) -> tuple[bool, list, list]:
+    """Save ``hosts`` as one batch, or one by one when the batch breaks a constraint."""
+    try:
+        committed, results, ctx = await _sync_batch_with_retry(hosts)
+    except (IntegrityError, PendingRollbackError) as e:
+        logger.warning("Sync: batch of %d host(s) refused (%s), saving them one by one", len(hosts), type(e).__name__)
+        return await _sync_hosts_singly(hosts)
+    return committed, results, ctx.pending_webhooks
+
+
 async def sync_hosts_batch(hosts: list[dict], is_planner_scan: bool = True, should_invalidate_cache: bool = True):
     """
     Synchronizes multiple hosts in a single database transaction.
@@ -340,14 +384,14 @@ async def sync_hosts_batch(hosts: list[dict], is_planner_scan: bool = True, shou
     if not hosts:
         return []
 
-    committed, results, ctx = await _sync_batch_with_retry(hosts)
+    committed, results, pending_webhooks = await _save_hosts(hosts)
     if not committed:
         # Stale data rolled the batch back: its records were not saved (and are expired), so none are returned
         return []
 
-    if ctx.pending_webhooks:
+    if pending_webhooks:
         from app.services.webhook_service import trigger_webhooks
-        for event_type, data in ctx.pending_webhooks:
+        for event_type, data in pending_webhooks:
             await trigger_webhooks(event_type=event_type, data=data)
 
     if should_invalidate_cache:
@@ -600,6 +644,8 @@ async def _move_discovered_host(db, disc, ip: str) -> None:
         return
     await db.execute(delete(DiscoveredHost).where(DiscoveredHost.ip == ip).where(DiscoveredHost.id != disc.id))
     disc.ip = ip
+    # Before the next host of the batch is looked at: it may be the one that now has the old address
+    await db.flush()
 
 
 def _apply_scan_fields(disc, hit: ScanHit) -> None:
@@ -730,6 +776,9 @@ async def _move_device_to_scanned_ip(db, dev, hit: ScanHit, match_type: str | No
         _record_verified_ip_change(db, dev, ctx)
     else:
         logger.info(f"Sync: Updated IP of device {dev.id} to {hit.ip} without DeviceHistory notification (unverified match).")
+    # The session does not autoflush. Until the move is in the database this device still holds its
+    # old address there, and the next host of the batch that took that address over would evict it.
+    await db.flush()
 
 
 def _batch_saw_other_mac(dev, ctx: SyncContext) -> bool:
