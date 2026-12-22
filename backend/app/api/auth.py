@@ -772,6 +772,16 @@ async def logout(request: Request, response: Response):
     response.delete_cookie(key="gravitylan_token", path="/")
     return {"status": "ok", "message": "Logged out"}
 
+async def _close_connections_of_other_sessions(keep_session_id: str) -> int:
+    """Terminals and live streams of the other sessions; they authenticate only when they open. Returns the count."""
+    from app.api.ssh import discard_tickets
+    from app.services.ssh_terminal import close_sessions_except
+    from app.services.stream_revocation import close_streams_of_other_sessions
+
+    discard_tickets()
+    return close_sessions_except(keep_session_id) + await close_streams_of_other_sessions(keep_session_id)
+
+
 PASSWORD_MIN_LENGTH = 8
 
 
@@ -787,19 +797,29 @@ def _ensure_new_password_valid(req: PasswordChange) -> None:
         raise HTTPException(status_code=400, detail="The new password must not be blank.")
 
 
-@router.post("/password", dependencies=[policy(callers=SESSION_ONLY, denied="Only a logged-in browser session can change the password.", audit_action="auth.password", note="current password confirmed in the request")])
+@router.post("/password", dependencies=[policy(callers=SESSION_ONLY, denied="Only a logged-in browser session can change the password.", audit_action="auth.password", note="current password confirmed in the request; at most 5 failed attempts per address and minute")])
 async def change_password(
     req: PasswordChange,
     request: Request,
     token: str = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    """Change the admin login password; logs out every other browser session.
+    """Change the admin login password; logs out every other browser session and closes its
+    open terminals and live streams.
 
     Only a logged-in browser session may do this (not API or master tokens), and the
-    current password must be confirmed. Errors are 400, not 401, so the UI does not
-    treat a typo as "logged out".
+    current password must be confirmed. Wrong passwords count against the same per-address
+    limit as logins. Errors are 400, not 401, so the UI does not treat a typo as "logged out".
     """
+    client_ip = _client_ip(request)
+    retry_after = _reserve_login_attempt(client_ip)
+    if retry_after is not None:
+        await audit(request, "auth.password", "denied", detail="too many failed attempts")
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed attempts. Try again in {retry_after} seconds.",
+            headers={"Retry-After": str(retry_after)},
+        )
     master_setting, admin_setting = await _password_settings(db)
     required = _stored_password(master_setting, admin_setting)
     if not required:
@@ -809,6 +829,7 @@ async def change_password(
         logger.warning("Password change rejected: current password is wrong")
         await audit(request, "auth.password", "failed", detail="current password wrong")
         raise HTTPException(status_code=400, detail="The current password is wrong.")
+    _login_attempts.pop(client_ip, None)
     _ensure_new_password_valid(req)
 
     await _save_admin_password(
@@ -816,7 +837,8 @@ async def change_password(
     )
 
     ended = session_store.delete_all_except(token)
-    logger.info("Admin password changed; %d other session(s) logged out", ended)
+    closed = await _close_connections_of_other_sessions(token)
+    logger.info("Admin password changed; %d other session(s) logged out, %d connection(s) closed", ended, closed)
     await audit(request, "auth.password", detail=f"{ended} other session(s) logged out")
     return {"status": "ok", "other_sessions_ended": ended}
 

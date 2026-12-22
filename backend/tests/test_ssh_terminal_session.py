@@ -319,6 +319,8 @@ async def test_remembering_again_replaces_the_key(store, db):
 # --- host key prompt ---------------------------------------------------------------------------
 
 class FakeSocket:
+    cookies: dict = {}
+
     def __init__(self, incoming=()):
         self.incoming = list(incoming)
         self.sent = []
