@@ -114,7 +114,7 @@ async def add_duplicate_answers(hosts: list[dict], cancel_event: asyncio.Event |
     """Add a host entry for every further MAC at a monitored device's address; returns how many.
 
     Changes ``hosts`` in place: the entry of an address where only the documented MAC answered
-    gets ``l2_verified``; added entries carry ``l2_duplicate``, so the sync only records a
+    gets that MAC and ``l2_verified``, where others answered ``l2_asked``; added entries carry ``l2_duplicate``, so the sync only records a
     conflict with them and never matches a record by their MAC. Never raises: a failed probe
     leaves the scan as it was.
     """
@@ -143,9 +143,14 @@ async def _add_duplicate_answers(hosts: list[dict], cancel_event: asyncio.Event 
         entries = [h for h in hosts if h.get("ip") == ip]
         if macs == {documented[ip]}:
             for h in entries:
-                if normalise_mac(h.get("mac")) == documented[ip]:
-                    h["l2_verified"] = True
+                if is_usable_mac(h.get("mac")) and normalise_mac(h["mac"]) != documented[ip]:
+                    # The ARP table still names a box that no longer answers here
+                    h["mac"] = documented[ip]
+                    h["vendor"] = await asyncio.to_thread(get_vendor, documented[ip])
+                h["l2_verified"] = True
             continue
+        for h in entries:
+            h["l2_asked"] = True
         known = {normalise_mac(h.get("mac")) for h in entries if is_usable_mac(h.get("mac"))}
         for mac in sorted(macs - known):
             vendor = await asyncio.to_thread(get_vendor, mac)

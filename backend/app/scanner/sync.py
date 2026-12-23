@@ -15,20 +15,42 @@ from app.database import async_session
 from app.models.device import Device, DeviceHistory, DeviceInterface, DiscoveredHost
 from app.models.network import Subnet
 from app.scanner.gateways import detect_default_gateways, effective_gateway
+from app.scanner.l2_duplicates import arping_path
 from app.scanner.vendor import get_vendor
 from app.scanner.hostname import is_ip_like
 from app.services.cache_service import discovery_cache, dashboard_cache, topology_cache
 from app.services.mac_observations import (
+    CONFLICT_QUIET_PERIOD,
     ReportedPairs,
     clear_observations,
     close_conflicts_on_clean_sighting,
     collect_usable_macs_by_ip,
+    has_open_observation,
     macs_differ,
+    normalise_mac,
     open_conflict_device_ids,
     record_mac_conflict,
 )
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class PassMacs:
+    """Which usable MACs a whole scan pass saw where; built once per pass, also when its hosts are saved singly."""
+
+    # Every MAC seen per address (detects ambiguous A+B passes)
+    by_ip: dict[str, set[str]] = field(default_factory=dict)
+    # The addresses each MAC regularly answered at, without the further answers arping heard (l2_duplicate)
+    regular_ips: dict[str, set[str]] = field(default_factory=dict)
+
+    @classmethod
+    def of(cls, hosts: list[dict]) -> "PassMacs":
+        regular_ips: dict[str, set[str]] = {}
+        for ip, macs in collect_usable_macs_by_ip(h for h in hosts if not h.get("l2_duplicate")).items():
+            for mac in macs:
+                regular_ips.setdefault(mac, set()).add(ip)
+        return cls(collect_usable_macs_by_ip(hosts), regular_ips)
 
 
 @dataclass
@@ -43,8 +65,7 @@ class SyncContext:
     pending_webhooks: list = field(default_factory=list)  # [(event_type, data)]
     # (device id, MAC) conflicts already noted in this batch (app.services.mac_observations)
     reported_macs: ReportedPairs = field(default_factory=ReportedPairs)
-    # All usable normalised MACs seen per IP in this batch (detects ambiguous A+B passes)
-    batch_macs_by_ip: dict[str, set[str]] = field(default_factory=dict)
+    pass_macs: PassMacs = field(default_factory=PassMacs)
 
     def subnet_for(self, ip: str | None):
         try:
@@ -118,12 +139,14 @@ class ScanHit:
     ports: list[int] | None = None
     # arping heard only this MAC at this address (scanner/l2_duplicates), not just the ARP table
     l2_verified: bool = False
+    # arping got an answer at this address, so every box that answers there is part of the pass
+    l2_asked: bool = False
 
     @classmethod
     def from_host(cls, host: dict) -> "ScanHit":
         return cls(
             host.get("ip"), host.get("mac"), host.get("hostname"), host.get("vendor"), host.get("ports"),
-            bool(host.get("l2_verified")),
+            bool(host.get("l2_verified")), bool(host.get("l2_asked")),
         )
 
     @property
@@ -210,15 +233,15 @@ async def commit_or_discard(db, telemetry_rows: list | None = None) -> str:
         raise
 
 
-async def _sync_batch_once(hosts: list[dict], batch_macs: dict | None = None) -> tuple[str, list, "SyncContext"]:
+async def _sync_batch_once(hosts: list[dict], pass_macs: PassMacs | None = None) -> tuple[str, list, "SyncContext"]:
     """Apply ``hosts`` in one new session and commit; returns (commit outcome, results, context).
 
-    ``batch_macs`` are the MACs seen per address in the whole pass, when ``hosts`` is only a part of it.
+    ``pass_macs`` are the MACs of the whole pass, when ``hosts`` is only a part of it.
     """
     results = []
     async with async_session() as db:
         ctx = await load_sync_context(db)
-        ctx.batch_macs_by_ip = collect_usable_macs_by_ip(hosts) if batch_macs is None else batch_macs
+        ctx.pass_macs = pass_macs or PassMacs.of(hosts)
         for position, host in enumerate(hosts, start=1):
             try:
                 res = await _sync_host_internal(db, host, ctx)
@@ -246,12 +269,12 @@ async def _sync_batch_once(hosts: list[dict], batch_macs: dict | None = None) ->
 
 
 async def _sync_batch_with_retry(
-    hosts: list[dict], batch_macs: dict | None = None
+    hosts: list[dict], pass_macs: PassMacs | None = None
 ) -> tuple[bool, list, "SyncContext"]:
     """Redo the whole batch while the database is locked; raises once the attempts run out."""
     for attempt in range(BATCH_ATTEMPTS):
         try:
-            outcome, results, ctx = await _sync_batch_once(hosts, batch_macs)
+            outcome, results, ctx = await _sync_batch_once(hosts, pass_macs)
         except OperationalError as e:
             # The reads that load the context can meet a busy database too; the session of
             # this attempt is closed by then, the next one starts fresh
@@ -281,11 +304,11 @@ async def _sync_hosts_singly(hosts: list[dict]) -> _Saved:
     The fallback for a batch the database refused: one host that breaks a constraint must not
     cost the others their sighting, or the whole subnet counts as missed.
     """
-    batch_macs = collect_usable_macs_by_ip(hosts)
+    pass_macs = PassMacs.of(hosts)
     saved = _Saved()
     for position, host in enumerate(hosts, start=1):
         try:
-            committed, results, ctx = await _sync_batch_with_retry([host], batch_macs)
+            committed, results, ctx = await _sync_batch_with_retry([host], pass_macs)
         except (IntegrityError, PendingRollbackError) as e:
             logger.error(
                 "Sync: Failed to save host %d of %d (%s); it was skipped", position, len(hosts), type(e).__name__
@@ -298,6 +321,19 @@ async def _sync_hosts_singly(hosts: list[dict]) -> _Saved:
             saved.webhooks.extend(ctx.pending_webhooks)
             saved.results.extend(results)
     return saved
+
+
+def _in_fixed_order(hosts: list[dict]) -> list[dict]:
+    """The hosts by address, further arping answers last: a pass has the same outcome in whatever order it came."""
+    def key(host: dict):
+        ip = str(host.get("ip") or "")
+        try:
+            number = int(ipaddress.ip_address(ip))
+        except ValueError:
+            number = -1
+        return bool(host.get("l2_duplicate")), number, ip, str(host.get("mac") or "").lower()
+
+    return sorted(hosts, key=key)
 
 
 async def _save_hosts(hosts: list[dict]) -> _Saved:
@@ -321,7 +357,7 @@ async def sync_hosts_batch(hosts: list[dict], is_planner_scan: bool = True, shou
     if not hosts:
         return []
 
-    saved = await _save_hosts(hosts)
+    saved = await _save_hosts(_in_fixed_order(hosts))
 
     if saved.webhooks:
         from app.services.webhook_service import trigger_webhooks
@@ -694,7 +730,7 @@ async def _update_dashboard_device(db, dev, disc, hit: ScanHit, match_type: str 
         # the documented device as online, update last_seen/missed_scans, or adopt a foreign name.
         await record_mac_conflict(db, dev, hit.mac, "scan", ctx.reported_macs)
         return
-    batch_macs = ctx.batch_macs_by_ip.get(dev.ip, ()) if dev.ip else ()
+    batch_macs = ctx.pass_macs.by_ip.get(dev.ip, ()) if dev.ip else ()
     batch_has_conflict = any(macs_differ(dev.mac, m) for m in batch_macs)
     if dev.ip == hit.ip and batch_has_conflict:
         # Both the documented MAC and a conflicting MAC were seen for this IP in the same pass:
@@ -768,7 +804,7 @@ async def _sync_interface_hit(db, iface, hit: ScanHit, ctx: SyncContext):
 async def _sync_discovered(db, dev, match_type: str | None, hit: ScanHit, ctx: SyncContext):
     """Record the hit as a DiscoveredHost and carry it over to the matched Device, if any."""
     if dev is not None and dev.ip == hit.ip:
-        batch_macs = ctx.batch_macs_by_ip.get(dev.ip, ())
+        batch_macs = ctx.pass_macs.by_ip.get(dev.ip, ())
         has_conflict = (match_type == "ip" and _macs_conflict(dev.mac, hit.mac, hit.is_valid_mac)) or any(
             macs_differ(dev.mac, m) for m in batch_macs
         )
@@ -811,8 +847,88 @@ async def _sync_second_address(db, dev, match_type: str | None, hit: ScanHit, ct
     return await _sync_discovered(db, None, None, hit, ctx)
 
 
+async def _holder_has_moved(db, holder, ctx: SyncContext) -> bool:
+    """True when the device regularly answered at another address of its subnet in this pass.
+
+    One of its own interfaces is no move, nor is the address of another device with the same MAC
+    (ipvlan containers share their host's).
+    """
+    mac = normalise_mac(holder.mac)
+    elsewhere = {
+        ip for ip in ctx.pass_macs.regular_ips.get(mac, ())
+        if ip != holder.ip and not ctx.is_cross_segment(holder.ip, ip)
+    } - {iface.ip for iface in holder.interfaces}
+    if not elsewhere:
+        return False
+    twins = await db.execute(
+        select(Device.ip).where(Device.ip.in_(elsewhere), _mac_equals(Device, mac), Device.id != holder.id)
+    )
+    return bool(elsewhere - set(twins.scalars().all()))
+
+
+async def _stays_at_its_address(db, dev, hit: ScanHit, ctx: SyncContext) -> bool:
+    """True when ``dev`` was seen at another address, but the pass does not show that it moved there.
+
+    A device that still regularly answers at its own address has not moved. Taking over the address
+    of another device parks that one on a placeholder, so it needs a pass without contradictions:
+    ``dev`` answered nowhere else, and the other device left or is not heard at its address any more.
+    """
+    if dev.ip == hit.ip or not hit.is_valid_mac:
+        return False
+    macs = ctx.pass_macs
+    mac = normalise_mac(hit.mac)
+    seen_at = macs.regular_ips.get(mac, set())
+    if dev.ip in seen_at:
+        return True
+    holder = await _query_by_ip(db, Device, hit.ip)
+    if holder is None or not _macs_conflict(holder.mac, hit.mac, hit.is_valid_mac):
+        return False
+    if seen_at - {hit.ip}:
+        return True
+    holder_answers = normalise_mac(holder.mac) in macs.by_ip.get(hit.ip, ())
+    if holder_answers and mac in macs.by_ip.get(dev.ip, ()):
+        return True  # both answer at their own address, whatever else they answer at
+    if await _holder_has_moved(db, holder, ctx):
+        return False
+    return holder_answers or await _is_undecided(db, dev, holder, hit)
+
+
+async def _is_undecided(db, dev, holder, hit: ScanHit) -> bool:
+    """True while not seeing ``holder`` at its address does not prove that it is gone.
+
+    The ARP table keeps one MAC per address, and the passes every ten seconds read nothing else. So the
+    next scan that asks with arping decides. Without arping only an open conflict of the two is a
+    reason to wait. Either way it ends once ``dev`` was not seen at its own address for
+    CONFLICT_QUIET_PERIOD.
+    """
+    if hit.l2_asked:
+        return False
+    if not arping_path() and not await has_open_observation(db, holder, hit.mac):
+        return False
+    seen = dev.last_seen
+    if seen is None:
+        return False
+    if seen.tzinfo is None:
+        seen = seen.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - seen < CONFLICT_QUIET_PERIOD
+
+
+async def _sync_address_not_taken_over(db, hit: ScanHit, ctx: SyncContext):
+    """The hit of a device that stays where it is: a conflict of the device at that address, if any."""
+    holder = await _query_by_ip(db, Device, hit.ip)
+    if holder is None:
+        return await _sync_discovered(db, None, None, hit, ctx)
+    mac = normalise_mac(hit.mac)
+    contradicted = bool(ctx.pass_macs.regular_ips.get(mac, set()) - {hit.ip}) or (
+        normalise_mac(holder.mac) in ctx.pass_macs.by_ip.get(hit.ip, ())
+    )
+    if not contradicted and not await has_open_observation(db, holder, mac):
+        return None  # may as well be a normal change of address: no alarm before arping asked
+    return await _record_duplicate_answer(db, hit, ctx)
+
+
 async def _record_duplicate_answer(db, hit: ScanHit, ctx: SyncContext) -> None:
-    """A further box that answered arping at a monitored address (l2_duplicates). Does NOT commit.
+    """Another box answered at a monitored address without having taken it over. Does NOT commit.
 
     It only tells of a conflict at that address: it never matches, moves, refreshes or creates a
     record by its MAC, which may well be another monitored device answering there too.
@@ -843,6 +959,8 @@ async def _sync_host_internal(db, host: dict, ctx: SyncContext | None = None):
     dev, match_type = await _match_dashboard_device(db, hit)
     if dev and _keeps_ip_across_subnets(dev, hit.ip, match_type, ctx):
         return await _sync_second_address(db, dev, match_type, hit, ctx)
+    if dev and await _stays_at_its_address(db, dev, hit, ctx):
+        return await _sync_address_not_taken_over(db, hit, ctx)
 
     # 2. Discovery Table Deduplication and 3./4. updates of both tables
     return await _sync_discovered(db, dev, match_type, hit, ctx)

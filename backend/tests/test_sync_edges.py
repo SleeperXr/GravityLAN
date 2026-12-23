@@ -11,9 +11,9 @@ from sqlalchemy.exc import OperationalError
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.models.device import Device, DeviceHistory, DeviceMacObservation, DiscoveredHost
+from app.models.device import Device, DeviceHistory, DeviceInterface, DeviceMacObservation, DiscoveredHost
 from app.models.network import Subnet
-from app.scanner import sync
+from app.scanner import l2_duplicates, sync
 from app.scanner.sync import (
     SyncContext,
     commit_or_discard,
@@ -24,6 +24,7 @@ from app.scanner.sync import (
     sync_docker_containers,
     sync_hosts_batch,
 )
+from app.services.mac_observations import CONFLICT_QUIET_PERIOD
 
 MAC_A = "00:11:22:33:44:aa"
 MAC_B = "00:11:22:33:44:bb"
@@ -597,13 +598,13 @@ async def test_hosts_saved_before_a_lock_are_announced(db):
     """One by one: the second host is refused, the fourth meets a locked database, the fifth is never reached."""
     real = sync._sync_batch_once
 
-    async def once(hosts, batch_macs=None):
+    async def once(hosts, pass_macs=None):
         ips = [h["ip"] for h in hosts]
         if len(hosts) > 1 or ips == ["192.0.2.92"]:
             raise sync.IntegrityError("insert", None, Exception("constraint"))
         if ips == ["192.0.2.94"]:
             raise sync.OperationalError("insert", None, Exception("database is locked"))
-        return await real(hosts, batch_macs)
+        return await real(hosts, pass_macs)
 
     new_session = async_sessionmaker(db.bind, expire_on_commit=False, autoflush=False)
     hooks = AsyncMock()
@@ -715,12 +716,201 @@ async def test_a_further_arping_answer_saved_one_by_one_moves_nothing(db):
     await _three_known_devices(db)
     real = sync._sync_batch_once
 
-    async def refuses_batches(hosts, batch_macs=None):
+    async def refuses_batches(hosts, pass_macs=None):
         if len(hosts) > 1:
             raise sync.IntegrityError("insert", None, Exception("constraint"))
-        return await real(hosts, batch_macs)
+        return await real(hosts, pass_macs)
 
     with patch("app.scanner.sync._sync_batch_once", new=refuses_batches):
         await _pass(db, *_hits(KNOWN), {"ip": "192.0.2.1", "mac": MAC_B, "l2_duplicate": True})
     assert await _devices(db) == KNOWN
     assert await _open_conflicts(db) == {(1, MAC_B)}
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["A's address first", "B's address first"])
+async def test_a_device_that_also_answers_at_anothers_address_does_not_take_it_over(db, reverse):
+    """The ARP table names B at A's address while B answers at its own too: a conflict of A, nobody moves."""
+    await _three_known_devices(db)
+    hits = [{"ip": "192.0.2.1", "mac": MAC_B}, {"ip": "192.0.2.2", "mac": MAC_B}]
+    if reverse:
+        hits.reverse()
+    for _ in range(2):
+        await _pass(db, *hits, {"ip": "192.0.2.1", "mac": MAC_A, "l2_duplicate": True})
+        assert await _devices(db) == KNOWN
+        assert await _open_conflicts(db) == {(1, MAC_B)}
+
+    await _pass(db, *_hits(KNOWN, l2_verified=True))
+    assert await _devices(db) == KNOWN
+    assert await _open_conflicts(db) == set()
+
+
+# --- two boxes at one address over several scans ---------------------------------------------------
+
+A_IP, B_IP, C_IP, FREE_IP = "192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.9"
+
+
+async def _arping_pass(db, table: list[tuple], answers: dict[str, set[str]], reverse: bool = False) -> None:
+    """One scan: what the ARP table holds, completed by the real add_duplicate_answers, then saved."""
+    hosts = [{"ip": ip, "mac": mac} for ip, mac in table]
+    if reverse:
+        hosts.reverse()
+    new_session = async_sessionmaker(db.bind, expire_on_commit=False, autoflush=False)
+    with patch.object(l2_duplicates, "async_session", new=new_session), \
+            patch.object(l2_duplicates, "arping_path", return_value="/usr/bin/arping"), \
+            patch.object(l2_duplicates, "get_vendor", return_value=None), \
+            patch.object(l2_duplicates, "probe_answering_macs", new=AsyncMock(
+                side_effect=lambda ips, cancel=None: {ip: set(answers[ip]) for ip in ips if ip in answers})):
+        await l2_duplicates.add_duplicate_answers(hosts)
+    with patch("app.scanner.sync.arping_path", return_value="/usr/bin/arping"):
+        await _pass(db, *hosts)
+
+
+DOUBLED = [(A_IP, MAC_B), (B_IP, MAC_B)]
+DOUBLED_ANSWERS = {A_IP: {MAC_A, MAC_B}, B_IP: {MAC_B}}
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["A's address first", "B's address first"])
+@pytest.mark.parametrize("gap", [[(A_IP, MAC_B)], [(A_IP, MAC_B), (B_IP, None)]], ids=["B missing", "B without MAC"])
+@pytest.mark.parametrize("arping", [True, False], ids=["arping", "ARP table only"])
+async def test_a_gap_in_one_scan_does_not_push_a_known_device_aside(db, gap, reverse, arping):
+    """B answers at A's address too and is once not seen at its own: A stays, the conflict stays at A."""
+    await _three_known_devices(db)
+    scans = [DOUBLED, gap, DOUBLED, DOUBLED, DOUBLED]
+    for number, table in enumerate(scans):
+        # The passes every 10 s read only the ARP table: they neither ask arping nor hear A
+        asked = DOUBLED_ANSWERS if arping or number != 1 else {}
+        await _arping_pass(db, table, asked, reverse)
+        assert await _devices(db) == KNOWN, f"scan {number + 1}"
+        assert await _open_conflicts(db) == {(1, MAC_B)}, f"scan {number + 1}"
+
+    await _arping_pass(db, [(ip, mac) for _, _, ip, mac, _ in KNOWN], {A_IP: {MAC_A}, B_IP: {MAC_B}, C_IP: {MAC_C}})
+    assert await _devices(db) == KNOWN
+    assert await _open_conflicts(db) == set()
+
+
+async def test_a_gap_in_the_very_first_scan_moves_nothing_either(db):
+    await _three_known_devices(db)
+    await _arping_pass(db, [(A_IP, MAC_B)], DOUBLED_ANSWERS)
+    assert await _devices(db) == KNOWN
+    assert await _open_conflicts(db) == {(1, MAC_B)}
+
+
+async def test_a_pass_without_arping_leaves_the_decision_to_the_next_scan(db):
+    """The passes every 10 s come before the first scan that asks: no move and no alarm until then."""
+    await _three_known_devices(db)
+    for _ in range(3):
+        await _arping_pass(db, [(A_IP, MAC_B)], {})
+        assert await _devices(db) == KNOWN
+        assert await _open_conflicts(db) == set()
+    await _arping_pass(db, [(A_IP, MAC_B)], DOUBLED_ANSWERS)  # both answer: a conflict
+    assert await _devices(db) == KNOWN
+    assert await _open_conflicts(db) == {(1, MAC_B)}
+
+
+async def test_a_dhcp_change_to_the_address_of_a_device_that_is_off_waits_for_arping(db):
+    await _three_known_devices(db)
+    await _arping_pass(db, [(A_IP, MAC_B)], {})
+    assert await _devices(db) == KNOWN
+    await _arping_pass(db, [(A_IP, MAC_B)], {A_IP: {MAC_B}})
+    assert (await _devices(db))[1][2] == A_IP
+    assert await _open_conflicts(db) == set()
+
+
+async def test_both_boxes_at_both_addresses_are_no_swap(db):
+    """Each still answers at its own address, the ARP table happens to name the other one."""
+    await _three_known_devices(db)
+    both = {A_IP: {MAC_A, MAC_B}, B_IP: {MAC_A, MAC_B}}
+    for table in ([(A_IP, MAC_B), (B_IP, MAC_A)], [(A_IP, MAC_A), (B_IP, MAC_B)], [(A_IP, MAC_B), (B_IP, MAC_A)]):
+        await _arping_pass(db, table, both)
+        assert await _devices(db) == KNOWN
+        assert await _open_conflicts(db) == {(1, MAC_B), (2, MAC_A)}
+
+
+async def test_a_stale_arp_entry_loses_against_what_arping_hears(db):
+    """Only A answers at its address, but the ARP table still names B there."""
+    await _three_known_devices(db)
+    await _arping_pass(db, DOUBLED, DOUBLED_ANSWERS)
+    await _arping_pass(db, [(A_IP, MAC_B)], {A_IP: {MAC_A}})
+    assert await _devices(db) == KNOWN
+    assert await _open_conflicts(db) == set()
+
+
+async def test_the_address_is_taken_over_once_arping_no_longer_hears_the_other_box(db):
+    """A real DHCP change after a conflict: A is gone and B left its own address."""
+    await _three_known_devices(db)
+    await _arping_pass(db, DOUBLED, DOUBLED_ANSWERS)
+    await _arping_pass(db, [(A_IP, MAC_B)], {A_IP: {MAC_B}})
+    found = {name: (ip, placeholder) for _, name, ip, _, placeholder in await _devices(db)}
+    assert found["B"] == (A_IP, False)
+    assert found["A"][1] is True
+    assert await _open_conflicts(db) == set()
+
+
+async def test_without_arping_the_address_is_taken_over_after_the_quiet_period(db):
+    await _three_known_devices(db)
+    await _pass(db, *({"ip": ip, "mac": mac} for ip, mac in DOUBLED))
+    await _pass(db, {"ip": A_IP, "mac": MAC_B})
+    assert await _devices(db) == KNOWN
+
+    b = (await db.execute(select(Device).where(Device.id == 2))).scalar_one()
+    b.last_seen = datetime.now(timezone.utc) - CONFLICT_QUIET_PERIOD
+    await db.commit()
+    await _pass(db, {"ip": A_IP, "mac": MAC_B})
+    assert (await _devices(db))[1][2] == A_IP
+
+
+async def test_a_dhcp_change_to_an_address_another_device_left_needs_no_waiting(db):
+    """No contradiction anywhere: B takes A's address in the same pass, whether A moved on or is off."""
+    await _three_known_devices(db)
+    await _arping_pass(db, [(A_IP, MAC_B), (FREE_IP, MAC_A)], {})
+    assert [(d[1], d[2], d[4]) for d in await _devices(db)] == [("A", FREE_IP, False), ("B", A_IP, False), ("C", C_IP, False)]
+    await _pass(db, {"ip": A_IP, "mac": MAC_C})
+    assert (await _devices(db))[2][2] == A_IP
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("own", [True, False], ids=["own address too", "own address gone"])
+async def test_a_box_at_two_addresses_ends_at_the_same_one_in_any_order(db, own, reverse):
+    """Its own address wins, then a free one; that of another device is no candidate."""
+    await _three_known_devices(db)
+    hosts = [{"ip": A_IP, "mac": MAC_B}, {"ip": FREE_IP, "mac": MAC_B}] + ([{"ip": B_IP, "mac": MAC_B}] if own else [])
+    if reverse:
+        hosts.reverse()
+    for _ in range(3):
+        await _pass(db, *hosts)
+        assert [d[2] for d in await _devices(db)] == [A_IP, B_IP if own else FREE_IP, C_IP]
+        assert await _open_conflicts(db) == {(1, MAC_B)}
+
+
+async def test_the_own_interface_of_a_device_is_no_sign_that_it_moved(db):
+    """A (two addresses in one subnet) answers at both; B at A's first address does not push A aside."""
+    await _three_known_devices(db)
+    await add(db, DeviceInterface(device_id=1, ip=FREE_IP, mac=MAC_A))
+    await _arping_pass(db, [(A_IP, MAC_B), (FREE_IP, MAC_A)], {A_IP: {MAC_A, MAC_B}})
+    assert await _devices(db) == KNOWN
+    assert await _open_conflicts(db) == {(1, MAC_B)}
+
+
+async def test_an_ipvlan_twin_is_no_sign_that_its_host_moved(db):
+    """The container shares A's MAC and answers at its own address; A stays where it is."""
+    await _three_known_devices(db)
+    twin = (4, "A container", FREE_IP, MAC_A, False)
+    await add(db, Device(id=4, display_name="A container", ip=FREE_IP, mac=MAC_A, is_online=True))
+    await _arping_pass(db, [(A_IP, MAC_B), (FREE_IP, MAC_A)], {A_IP: {MAC_A, MAC_B}, FREE_IP: {MAC_A}})
+    assert await _devices(db) == [*KNOWN, twin]
+    assert await _open_conflicts(db) == {(1, MAC_B)}
+
+
+async def test_the_macs_of_a_pass_are_collected_once_when_saved_one_by_one(db):
+    real = sync._sync_batch_once
+
+    async def refuses_batches(hosts, pass_macs=None):
+        if len(hosts) > 1:
+            raise sync.IntegrityError("insert", None, Exception("constraint"))
+        return await real(hosts, pass_macs)
+
+    hosts = [{"ip": f"192.0.2.{n}", "mac": f"00:11:22:33:55:{n:02x}"} for n in range(1, 21)]
+    with patch("app.scanner.sync._sync_batch_once", new=refuses_batches), \
+            patch.object(sync.PassMacs, "of", wraps=sync.PassMacs.of) as collected:
+        await _pass(db, *hosts)
+    assert collected.call_count == 1
