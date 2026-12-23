@@ -24,6 +24,8 @@ IP = {
     "dev-nas": "10.231.77.31",
     "dev-conflict": "10.231.77.40",
     "dev-twin": "10.231.77.42",
+    "dev-swap-a": "10.231.77.44",
+    "dev-swap-b": "10.231.77.45",
     "webhook": "10.231.77.50",
 }
 MAC = {
@@ -34,6 +36,8 @@ MAC = {
     "dev-conflict-b": "02:42:ac:1f:4d:29",
     "dev-twin-a": "02:42:ac:1f:4d:2a",
     "dev-twin-b": "02:42:ac:1f:4d:2b",
+    "dev-swap-a": "02:42:ac:1f:4d:2c",
+    "dev-swap-b": "02:42:ac:1f:4d:2d",
     "webhook": "02:42:ac:1f:4d:32",
 }
 # Devices every scan of the lab must find (service -> address)
@@ -123,6 +127,11 @@ class Lab:
 
     def copy_into(self, src: Path, service: str, dest: str) -> None:
         self._run(["docker", "cp", f"{src}/.", f"{self.container(service)}:{dest}"])
+
+    def logs(self, service: str, *options: str) -> list[str]:
+        """The server log for a check. Raises when docker cannot give it: a missing log must not count as a clean one."""
+        proc = self._run(["docker", "logs", *options, self.container(service)])
+        return (proc.stdout or b"").decode("utf-8", "replace").splitlines()
 
     def save_logs(self) -> None:
         self.log_dir.mkdir(parents=True, exist_ok=True)

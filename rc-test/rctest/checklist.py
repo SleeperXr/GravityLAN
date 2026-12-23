@@ -95,11 +95,7 @@ def fresh_install(ctx: Context) -> None:
 
 def log_errors(ctx: Context, service: str, since: str | None = None) -> None:
     """No ERROR line or traceback in the server log (since a point in time, e.g. the upgrade)."""
-    args = ["docker", "logs"]
-    if since:
-        args += ["--since", since]
-    out = ctx.lab._run([*args, ctx.lab.container(service)], check=False).stdout or b""
-    lines = [ln for ln in out.decode("utf-8", "replace").splitlines()
+    lines = [ln for ln in ctx.lab.logs(service, *(("--since", since) if since else ()))
              if "[ERROR]" in ln or "[CRITICAL]" in ln or ln.startswith("Traceback")]
     ctx.rec.check(not lines, f"no ERROR or traceback in the log of '{service}'", " | ".join(lines[:3])[:400])
 

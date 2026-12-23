@@ -145,6 +145,25 @@ services:
     networks:
       lab: {ipv4_address: 10.231.77.43}
 
+  # Two boxes that swap their addresses while GravityLAN runs (IP swap after a DHCP server restart)
+  dev-swap-a:
+    <<: *device
+    hostname: rc-swap-a
+    mac_address: "02:42:ac:1f:4d:2c"
+    cap_add: [NET_ADMIN]
+    environment: {DEVICE_NAME: rc-swap-a, DEVICE_PORTS: "80"}
+    networks:
+      lab: {ipv4_address: 10.231.77.44}
+
+  dev-swap-b:
+    <<: *device
+    hostname: rc-swap-b
+    mac_address: "02:42:ac:1f:4d:2d"
+    cap_add: [NET_ADMIN]
+    environment: {DEVICE_NAME: rc-swap-b, DEVICE_PORTS: "80"}
+    networks:
+      lab: {ipv4_address: 10.231.77.45}
+
   # Records webhook deliveries; GET /events lists them
   webhook:
     <<: *device
