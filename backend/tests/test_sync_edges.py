@@ -11,7 +11,7 @@ from sqlalchemy.exc import OperationalError
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from app.models.device import Device, DeviceHistory, DiscoveredHost
+from app.models.device import Device, DeviceHistory, DeviceMacObservation, DiscoveredHost
 from app.models.network import Subnet
 from app.scanner import sync
 from app.scanner.sync import (
@@ -619,3 +619,108 @@ async def test_hosts_saved_before_a_lock_are_announced(db):
     saved = (await db.execute(select(DiscoveredHost.ip).order_by(DiscoveredHost.ip))).scalars().all()
     assert saved == ["192.0.2.91", "192.0.2.93"]
     assert [c.kwargs["data"]["ip"] for c in hooks.await_args_list] == ["192.0.2.91", "192.0.2.93"]
+
+
+# --- a further arping answer (l2_duplicate) while addresses change hands ----------------------------
+
+
+async def _pass(db, *hosts: dict) -> None:
+    """One scan pass with real sessions, as the scanner runs it."""
+    new_session = async_sessionmaker(db.bind, expire_on_commit=False, autoflush=False)
+    with patch("app.scanner.sync.async_session", new=new_session), \
+            patch("app.scanner.sync.detect_default_gateways", return_value=[]), \
+            patch("app.scanner.sync.get_vendor", return_value=None), \
+            patch("app.services.webhook_service.trigger_webhooks", new=AsyncMock()):
+        await sync_hosts_batch(list(hosts))
+    db.expire_all()
+
+
+async def _devices(db) -> list[tuple]:
+    """(id, name, address, MAC, placeholder) of every device: a lost, doubled or parked one shows here."""
+    rows = (await db.execute(select(Device).order_by(Device.id))).scalars()
+    return [(d.id, d.display_name, d.ip, d.mac, bool(d.ip_placeholder)) for d in rows]
+
+
+async def _open_conflicts(db) -> set[tuple[int, str]]:
+    """(device id, foreign MAC) of every open MAC conflict."""
+    rows = (await db.execute(select(DeviceMacObservation).where(DeviceMacObservation.state == "open"))).scalars()
+    return {(o.device_id, o.observed_mac) for o in rows}
+
+
+KNOWN = [(1, "A", "192.0.2.1", MAC_A, False), (2, "B", "192.0.2.2", MAC_B, False), (3, "C", "192.0.2.3", MAC_C, False)]
+SWAPPED = [(1, "A", "192.0.2.2", MAC_A, False), (2, "B", "192.0.2.1", MAC_B, False), KNOWN[2]]
+
+
+async def _three_known_devices(db) -> None:
+    for device_id, name, ip, mac, _ in KNOWN:
+        await add(
+            db, Device(id=device_id, display_name=name, ip=ip, mac=mac, is_online=True),
+            DiscoveredHost(ip=ip, mac=mac, is_online=True),
+        )
+
+
+def _hits(devices: list[tuple], **extra) -> list[dict]:
+    return [{"ip": ip, "mac": mac, **extra} for _, _, ip, mac, _ in devices]
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["A first", "B first"])
+@pytest.mark.parametrize("ip, mac, conflict", [
+    ("192.0.2.1", MAC_A, (2, MAC_A)),  # A still answers at the address it left
+    ("192.0.2.2", MAC_B, (1, MAC_B)),  # so does B
+    ("192.0.2.1", MAC_C, (2, MAC_C)),  # C, which was not part of the swap, answers there too
+    ("192.0.2.2", MAC_C, (1, MAC_C)),
+])
+async def test_a_swap_with_a_further_arping_answer_from_a_known_device(db, ip, mac, conflict, reverse):
+    """The swap goes through, the extra answer is a conflict of the device now at that address, a clean scan closes it."""
+    await _three_known_devices(db)
+    hits = _hits(SWAPPED)
+    if reverse:
+        hits.reverse()
+    extra = {"ip": ip, "mac": mac, "l2_duplicate": True}  # l2_duplicates appends it after the regular hosts
+
+    for _ in range(2):  # and it stays that way while the extra answer keeps coming
+        await _pass(db, *hits, extra)
+        assert await _devices(db) == SWAPPED
+        assert await _open_conflicts(db) == {conflict}
+
+    await _pass(db, *_hits(SWAPPED, l2_verified=True))
+    assert await _devices(db) == SWAPPED
+    assert await _open_conflicts(db) == set()
+    hosts = {(h.ip, h.mac) for h in (await db.execute(select(DiscoveredHost))).scalars()}
+    assert hosts == {(ip, mac) for _, _, ip, mac, _ in SWAPPED}
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["A first", "B first"])
+async def test_a_swap_only_arping_hears_moves_nothing_until_the_arp_table_follows(db, reverse):
+    """The ARP table still names the old boxes while arping hears the new ones."""
+    await _three_known_devices(db)
+    stale, now = _hits(KNOWN), _hits(SWAPPED)
+    if reverse:
+        stale.reverse()
+        now.reverse()
+    await _pass(
+        db, *stale,
+        {"ip": "192.0.2.1", "mac": MAC_B, "l2_duplicate": True}, {"ip": "192.0.2.2", "mac": MAC_A, "l2_duplicate": True},
+    )
+    assert await _devices(db) == KNOWN
+    assert await _open_conflicts(db) == {(1, MAC_B), (2, MAC_A)}
+
+    await _pass(db, *now)
+    assert await _devices(db) == SWAPPED
+    assert await _open_conflicts(db) == set()
+
+
+async def test_a_further_arping_answer_saved_one_by_one_moves_nothing(db):
+    """The database refuses the batch and its hosts are saved singly: the extra answer is still only a conflict."""
+    await _three_known_devices(db)
+    real = sync._sync_batch_once
+
+    async def refuses_batches(hosts, batch_macs=None):
+        if len(hosts) > 1:
+            raise sync.IntegrityError("insert", None, Exception("constraint"))
+        return await real(hosts, batch_macs)
+
+    with patch("app.scanner.sync._sync_batch_once", new=refuses_batches):
+        await _pass(db, *_hits(KNOWN), {"ip": "192.0.2.1", "mac": MAC_B, "l2_duplicate": True})
+    assert await _devices(db) == KNOWN
+    assert await _open_conflicts(db) == {(1, MAC_B)}

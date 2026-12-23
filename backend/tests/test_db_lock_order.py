@@ -11,11 +11,13 @@ from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import event
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 import app.services.agent_telemetry as at
 from app.models.agent import AgentToken
 from app.models.device import Device
 from app.scanner import health_probe as hp
+from app.scanner import sync
 
 
 @contextmanager
@@ -90,3 +92,26 @@ async def test_a_health_probe_pass_writes_the_inventory_before_its_samples(db, m
         assert await hp.run_health_probe_pass() == 2
 
     _assert_inventory_first(seen)
+
+
+@pytest.mark.asyncio
+async def test_a_scan_batch_that_moves_devices_writes_the_inventory_only(db, monkeypatch):
+    """A move is flushed at once and holds the inventory's write lock until the batch commits.
+
+    That is only safe while the batch never waits for telemetry.db, which an agent report or a
+    health probe pass may hold by then.
+    """
+    db.add_all([
+        Device(ip="192.0.2.21", mac="00:11:22:33:44:aa", display_name="a", is_online=True),
+        Device(ip="192.0.2.22", mac="00:11:22:33:44:bb", display_name="b", is_online=True),
+    ])
+    await db.commit()
+    monkeypatch.setattr(sync, "async_session", async_sessionmaker(db.bind, expire_on_commit=False, autoflush=False))
+    monkeypatch.setattr(sync, "detect_default_gateways", lambda: [])
+
+    with _writes(db) as seen:
+        await sync.sync_hosts_batch([
+            {"ip": "192.0.2.22", "mac": "00:11:22:33:44:aa"}, {"ip": "192.0.2.21", "mac": "00:11:22:33:44:bb"},
+        ])
+
+    assert set(seen) == {"main"}
