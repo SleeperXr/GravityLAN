@@ -905,11 +905,13 @@ async def _stays_at_its_address(db, dev, hit: ScanHit, ctx: SyncContext) -> bool
     if holder_answers and mac in macs.by_ip.get(dev.ip, ()):
         return True  # both answer at their own address, whatever else they answer at
     moved_to = await _new_addresses_of(db, holder, ctx)
+    if holder_answers and dev.ip not in moved_to:
+        return True  # a further address is no move; only a swap of the two outweighs a late answer
     if arping_usable() and await _in_known_conflict(db, dev, holder):
         return holder_answers or not hit.l2_asked or not moved_to <= macs.confirmed
     if moved_to:
         return False
-    return holder_answers or await _is_undecided(db, dev, holder, hit)
+    return await _is_undecided(db, dev, holder, hit)
 
 
 async def _in_known_conflict(db, *devices) -> bool:

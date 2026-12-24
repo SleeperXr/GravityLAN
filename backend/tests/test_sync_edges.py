@@ -1101,3 +1101,39 @@ async def test_a_part_of_a_scan_is_judged_by_the_whole_scan(db):
     await _pass(db, {**scan[1], "ports": [80]}, active_scan=True, whole_scan=scan)
     assert await _devices(db) == KNOWN
     assert FREE_IP in (await db.execute(select(DiscoveredHost.ip))).scalars().all()
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["in order", "reversed"])
+@pytest.mark.parametrize("second", [FREE_IP, C_IP], ids=["free address", "address of C"])
+async def test_a_second_address_does_not_cost_a_device_the_one_it_still_answers_at(db, second, reverse):
+    """No conflict known yet: the ARP table names A at B's address, but arping hears B there too."""
+    await _three_known_devices(db)
+    for _ in range(3):
+        await _arping_pass(
+            db, [(B_IP, MAC_A), (second, MAC_B)], {B_IP: {MAC_A, MAC_B}, C_IP: {MAC_B, MAC_C}}, reverse,
+        )
+        assert await _devices(db) == KNOWN
+        assert (2, MAC_A) in await _open_conflicts(db)
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["in order", "reversed"])
+async def test_a_dhcp_chain_goes_through_once_the_old_address_is_quiet(db, reverse):
+    """A takes B's address, B a free one; while B still answers at the old one, both wait. Nobody is parked."""
+    await _three_known_devices(db)
+    chain = [(B_IP, MAC_A), (FREE_IP, MAC_B)]
+    await _arping_pass(db, chain, {B_IP: {MAC_A, MAC_B}}, reverse)
+    assert await _devices(db) == KNOWN
+    # After a conflict one step per scan: B leaves for the free address, then A takes the one it left
+    await _arping_pass(db, chain, {B_IP: {MAC_A}}, reverse)
+    assert [(d[2], d[4]) for d in await _devices(db)][:2] == [(A_IP, False), (FREE_IP, False)]
+    await _arping_pass(db, chain, {FREE_IP: {MAC_B}}, reverse)
+    assert [(d[2], d[4]) for d in await _devices(db)][:2] == [(B_IP, False), (FREE_IP, False)]
+    assert await _open_conflicts(db) == set()
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["in order", "reversed"])
+async def test_a_clear_dhcp_chain_goes_through_at_once(db, reverse):
+    await _three_known_devices(db)
+    await _arping_pass(db, [(B_IP, MAC_A), (FREE_IP, MAC_B)], {B_IP: {MAC_A}}, reverse)
+    assert [(d[2], d[4]) for d in await _devices(db)][:2] == [(B_IP, False), (FREE_IP, False)]
+    assert await _open_conflicts(db) == set()
