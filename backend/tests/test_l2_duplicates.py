@@ -101,3 +101,34 @@ async def test_arping_keeps_broadcasting_and_stops_asking_after_cancel(monkeypat
     calls.clear()
     assert await l2.probe_answering_macs(["192.168.100.3", "192.168.100.4"], stop) == {}
     assert calls == []
+
+
+THIRD = "02:00:00:00:00:09"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answers, kept", [({THIRD}, None), ({FEDO, THIRD}, FEDO)])
+async def test_an_answer_of_another_box_does_not_confirm_the_arp_table(arping, answers, kept):
+    arping({"192.168.100.3": answers})
+    hosts = [{"ip": "192.168.100.3", "mac": FEDIR}]
+    assert await l2.add_duplicate_answers(hosts) == 1
+    assert [(h["mac"], bool(h.get("l2_duplicate"))) for h in hosts] == [(kept, False), (THIRD, True)]
+
+
+@pytest.mark.asyncio
+async def test_arping_that_may_not_run_is_not_usable(monkeypatch):
+    class Proc:
+        def __init__(self, code):
+            self.returncode = code
+
+        async def communicate(self):
+            return b"", b""
+
+    monkeypatch.setattr(l2, "_arping_runs", True)
+    monkeypatch.setattr(l2, "arping_path", lambda: "/usr/bin/arping")
+    for code, usable in ((2, False), (1, True), (0, True)):
+        monkeypatch.setattr(l2.asyncio, "create_subprocess_exec", AsyncMock(return_value=Proc(code)))
+        await l2.probe_answering_macs(["192.168.100.3"])
+        assert l2.arping_usable() is usable
+    monkeypatch.setattr(l2, "arping_path", lambda: None)
+    assert not l2.arping_usable()

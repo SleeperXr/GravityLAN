@@ -1,7 +1,7 @@
 """Edges of the scan sync (app/scanner/sync.py): records with gaps, MAC conflicts at a known IP,
 several records behind one MAC, moved discovered hosts, commit retries and bad input."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.models.device import Device, DeviceHistory, DeviceInterface, DeviceMacObservation, DiscoveredHost
 from app.models.network import Subnet
-from app.scanner import l2_duplicates, sync
+from app.scanner import l2_duplicates, planner, sync
 from app.scanner.sync import (
     SyncContext,
     commit_or_discard,
@@ -761,7 +761,7 @@ async def _arping_pass(db, table: list[tuple], answers: dict[str, set[str]], rev
             patch.object(l2_duplicates, "probe_answering_macs", new=AsyncMock(
                 side_effect=lambda ips, cancel=None: {ip: set(answers[ip]) for ip in ips if ip in answers})):
         await l2_duplicates.add_duplicate_answers(hosts)
-    with patch("app.scanner.sync.arping_path", return_value="/usr/bin/arping"):
+    with patch("app.scanner.sync.arping_usable", return_value=True):
         await _pass(db, *hosts)
 
 
@@ -914,3 +914,117 @@ async def test_the_macs_of_a_pass_are_collected_once_when_saved_one_by_one(db):
             patch.object(sync.PassMacs, "of", wraps=sync.PassMacs.of) as collected:
         await _pass(db, *hosts)
     assert collected.call_count == 1
+
+
+# --- conflicts an active scan confirmed, and what the passive ARP passes make of them ----------------
+
+
+async def _arp_turbo(db, table: list[tuple]) -> None:
+    """The real pass every ten seconds with a simulated ARP table."""
+    if not (await db.execute(select(Subnet))).scalars().first():
+        await add(db, Subnet(name="LAN", cidr="192.0.2.0/24", is_enabled=True))
+    new_session = async_sessionmaker(db.bind, expire_on_commit=False, autoflush=False)
+    with patch("app.scanner.planner.async_session", new=new_session), \
+            patch("app.scanner.sync.async_session", new=new_session), \
+            patch("app.scanner.planner.get_local_arp_table", return_value=dict(table)), \
+            patch("app.scanner.planner.get_linux_stale_ips", return_value=set()), \
+            patch("app.scanner.sync.detect_default_gateways", return_value=[]), \
+            patch("app.scanner.sync.get_vendor", return_value=None), \
+            patch("app.scanner.sync.arping_usable", return_value=True), \
+            patch("app.services.webhook_service.trigger_webhooks", new=AsyncMock()):
+        assert await planner.run_arp_only_scan() == len(table)
+    db.expire_all()
+
+
+STRAIGHT, CROSSED = [(A_IP, MAC_A), (B_IP, MAC_B)], [(A_IP, MAC_B), (B_IP, MAC_A)]
+BOTH = {A_IP: {MAC_A, MAC_B}, B_IP: {MAC_A, MAC_B}}
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["A's address first", "B's address first"])
+@pytest.mark.parametrize("age", [timedelta(0), timedelta(days=3)], ids=["new", "days old"])
+async def test_the_arp_table_alone_does_not_undo_a_confirmed_mutual_conflict(db, reverse, age):
+    """Both boxes answer at both addresses. However the table names them, nobody moves and both conflicts stay."""
+    await _three_known_devices(db)
+    conflicts = {(1, MAC_B), (2, MAC_A)}
+    await _arping_pass(db, STRAIGHT, BOTH, reverse)
+    assert await _open_conflicts(db) == conflicts
+    for device in (await db.execute(select(Device))).scalars():
+        device.last_seen = datetime.now(timezone.utc) - age  # an open conflict freezes it
+    await db.commit()
+
+    for table in (CROSSED, STRAIGHT, CROSSED):
+        await _arp_turbo(db, table[::-1] if reverse else table)
+        assert await _devices(db) == KNOWN
+        assert await _open_conflicts(db) == conflicts
+        await _arping_pass(db, table, BOTH, reverse)
+        assert await _devices(db) == KNOWN
+        assert await _open_conflicts(db) == conflicts
+
+
+async def test_nor_does_it_move_anything_once_the_user_dismissed_the_conflicts(db):
+    await _three_known_devices(db)
+    await _arping_pass(db, STRAIGHT, BOTH)
+    for observation in (await db.execute(select(DeviceMacObservation))).scalars():
+        observation.state = "dismissed"
+    await db.commit()
+    await _arp_turbo(db, CROSSED)
+    assert await _devices(db) == KNOWN
+
+
+async def test_a_conflict_on_one_side_holds_both_devices_in_a_passive_pass(db):
+    await _three_known_devices(db)
+    await _arping_pass(db, STRAIGHT, {A_IP: {MAC_A, MAC_B}, B_IP: {MAC_B}})
+    await _arp_turbo(db, CROSSED)
+    assert await _devices(db) == KNOWN
+    assert await _open_conflicts(db) == {(1, MAC_B)}
+    # Nor does a third one take the address of a box in the conflict, or that box leave for a free one
+    await _arp_turbo(db, [(A_IP, MAC_B), (B_IP, MAC_C), (C_IP, MAC_A)])
+    assert await _devices(db) == KNOWN
+    await _arp_turbo(db, [(FREE_IP, MAC_A)])
+    assert await _devices(db) == KNOWN
+    assert await _open_conflicts(db) == {(1, MAC_B)}
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["A's address first", "B's address first"])
+async def test_a_real_swap_after_a_conflict_needs_one_clear_active_scan(db, reverse):
+    await _three_known_devices(db)
+    await _arping_pass(db, STRAIGHT, BOTH)
+    for half in ({A_IP: {MAC_A, MAC_B}}, {A_IP: {MAC_B}}, {B_IP: {MAC_A}}, {}):  # the other address stays silent
+        await _arping_pass(db, CROSSED, half, reverse)
+        assert await _devices(db) == KNOWN, half
+    await _arping_pass(db, CROSSED, {A_IP: {MAC_B}, B_IP: {MAC_A}}, reverse)
+    assert await _devices(db) == SWAPPED
+    assert await _open_conflicts(db) == set()
+
+
+async def test_after_a_conflict_a_device_still_moves_to_a_free_address(db):
+    """arping asks only at monitored addresses, so the active scan itself has to be enough there."""
+    await _three_known_devices(db)
+    await _arping_pass(db, STRAIGHT, BOTH)
+    await _arping_pass(db, [(A_IP, MAC_A), (FREE_IP, MAC_B)], {A_IP: {MAC_A}})
+    assert [d[2] for d in await _devices(db)] == [A_IP, FREE_IP, C_IP]
+    assert await _open_conflicts(db) == set()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_swap_without_a_conflict_goes_through_in_a_passive_pass(db, reverse):
+    await _three_known_devices(db)
+    await _arp_turbo(db, CROSSED[::-1] if reverse else CROSSED)
+    assert await _devices(db) == SWAPPED
+    assert await _open_conflicts(db) == set()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("own", [[], [(B_IP, MAC_B)]], ids=["B unseen", "B at its own address"])
+@pytest.mark.parametrize("answers, conflicts", [
+    ({MAC_C}, {(1, MAC_C)}),
+    ({MAC_A, MAC_C}, {(1, MAC_C)}),
+])
+async def test_the_answer_of_a_third_box_does_not_confirm_the_arp_table(db, answers, conflicts, own, reverse):
+    """The table names B at A's address, but C answers there: B takes nothing over, C is the conflict."""
+    await _three_known_devices(db)
+    table = [(A_IP, MAC_B), *own, (C_IP, MAC_C)]
+    for _ in range(3):
+        await _arping_pass(db, table, {A_IP: answers, B_IP: {MAC_B}, C_IP: {MAC_C}}, reverse)
+        assert await _devices(db) == KNOWN
+        assert await _open_conflicts(db) == conflicts

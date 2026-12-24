@@ -12,10 +12,10 @@ from sqlalchemy.exc import IntegrityError, OperationalError, PendingRollbackErro
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.database import async_session
-from app.models.device import Device, DeviceHistory, DeviceInterface, DiscoveredHost
+from app.models.device import Device, DeviceHistory, DeviceInterface, DeviceMacObservation, DiscoveredHost
 from app.models.network import Subnet
 from app.scanner.gateways import detect_default_gateways, effective_gateway
-from app.scanner.l2_duplicates import arping_path
+from app.scanner.l2_duplicates import arping_usable
 from app.scanner.vendor import get_vendor
 from app.scanner.hostname import is_ip_like
 from app.services.cache_service import discovery_cache, dashboard_cache, topology_cache
@@ -43,6 +43,10 @@ class PassMacs:
     by_ip: dict[str, set[str]] = field(default_factory=dict)
     # The addresses each MAC regularly answered at, without the further answers arping heard (l2_duplicate)
     regular_ips: dict[str, set[str]] = field(default_factory=dict)
+    # Addresses whose regular MACs answered arping themselves
+    confirmed: set[str] = field(default_factory=set)
+    # False for a pass that only read the ARP table
+    active: bool = False
 
     @classmethod
     def of(cls, hosts: list[dict]) -> "PassMacs":
@@ -50,7 +54,8 @@ class PassMacs:
         for ip, macs in collect_usable_macs_by_ip(h for h in hosts if not h.get("l2_duplicate")).items():
             for mac in macs:
                 regular_ips.setdefault(mac, set()).add(ip)
-        return cls(collect_usable_macs_by_ip(hosts), regular_ips)
+        confirmed = {h["ip"] for h in hosts if h.get("l2_asked") or h.get("l2_verified")}
+        return cls(collect_usable_macs_by_ip(hosts), regular_ips, confirmed, bool(confirmed))
 
 
 @dataclass
@@ -139,7 +144,7 @@ class ScanHit:
     ports: list[int] | None = None
     # arping heard only this MAC at this address (scanner/l2_duplicates), not just the ARP table
     l2_verified: bool = False
-    # arping got an answer at this address, so every box that answers there is part of the pass
+    # arping heard this MAC at this address, and every other box that answers there is part of the pass
     l2_asked: bool = False
 
     @classmethod
@@ -847,8 +852,8 @@ async def _sync_second_address(db, dev, match_type: str | None, hit: ScanHit, ct
     return await _sync_discovered(db, None, None, hit, ctx)
 
 
-async def _holder_has_moved(db, holder, ctx: SyncContext) -> bool:
-    """True when the device regularly answered at another address of its subnet in this pass.
+async def _new_addresses_of(db, holder, ctx: SyncContext) -> set[str]:
+    """Other addresses of its subnet the device regularly answered at in this pass: it has moved.
 
     One of its own interfaces is no move, nor is the address of another device with the same MAC
     (ipvlan containers share their host's).
@@ -859,11 +864,11 @@ async def _holder_has_moved(db, holder, ctx: SyncContext) -> bool:
         if ip != holder.ip and not ctx.is_cross_segment(holder.ip, ip)
     } - {iface.ip for iface in holder.interfaces}
     if not elsewhere:
-        return False
+        return set()
     twins = await db.execute(
         select(Device.ip).where(Device.ip.in_(elsewhere), _mac_equals(Device, mac), Device.id != holder.id)
     )
-    return bool(elsewhere - set(twins.scalars().all()))
+    return elsewhere - set(twins.scalars().all())
 
 
 async def _stays_at_its_address(db, dev, hit: ScanHit, ctx: SyncContext) -> bool:
@@ -872,6 +877,7 @@ async def _stays_at_its_address(db, dev, hit: ScanHit, ctx: SyncContext) -> bool
     A device that still regularly answers at its own address has not moved. Taking over the address
     of another device parks that one on a placeholder, so it needs a pass without contradictions:
     ``dev`` answered nowhere else, and the other device left or is not heard at its address any more.
+    Once either is in a known conflict, only the answers to arping count, not the ARP table.
     """
     if dev.ip == hit.ip or not hit.is_valid_mac:
         return False
@@ -881,16 +887,33 @@ async def _stays_at_its_address(db, dev, hit: ScanHit, ctx: SyncContext) -> bool
     if dev.ip in seen_at:
         return True
     holder = await _query_by_ip(db, Device, hit.ip)
-    if holder is None or not _macs_conflict(holder.mac, hit.mac, hit.is_valid_mac):
+    if holder is None:
+        # arping asks only at monitored addresses: here it is enough that the pass did ask somewhere
+        return not macs.active and arping_usable() and await _in_known_conflict(db, dev)
+    if not _macs_conflict(holder.mac, hit.mac, hit.is_valid_mac):
         return False
     if seen_at - {hit.ip}:
         return True
     holder_answers = normalise_mac(holder.mac) in macs.by_ip.get(hit.ip, ())
     if holder_answers and mac in macs.by_ip.get(dev.ip, ()):
         return True  # both answer at their own address, whatever else they answer at
-    if await _holder_has_moved(db, holder, ctx):
+    moved_to = await _new_addresses_of(db, holder, ctx)
+    if arping_usable() and await _in_known_conflict(db, dev, holder):
+        return holder_answers or not hit.l2_asked or not moved_to <= macs.confirmed
+    if moved_to:
         return False
     return holder_answers or await _is_undecided(db, dev, holder, hit)
+
+
+async def _in_known_conflict(db, *devices) -> bool:
+    """True when one of the devices has a MAC conflict or is the other box in one, dismissed ones included."""
+    ids = [d.id for d in devices]
+    macs = [m for m in (normalise_mac(d.mac) for d in devices) if m]
+    return (await db.execute(
+        select(DeviceMacObservation.id).where(
+            or_(DeviceMacObservation.device_id.in_(ids), DeviceMacObservation.observed_mac.in_(macs)),
+        ).limit(1)
+    )).first() is not None
 
 
 async def _is_undecided(db, dev, holder, hit: ScanHit) -> bool:
@@ -903,7 +926,7 @@ async def _is_undecided(db, dev, holder, hit: ScanHit) -> bool:
     """
     if hit.l2_asked:
         return False
-    if not arping_path() and not await has_open_observation(db, holder, hit.mac):
+    if not arping_usable() and not await has_open_observation(db, holder, hit.mac):
         return False
     seen = dev.last_seen
     if seen is None:
@@ -913,13 +936,14 @@ async def _is_undecided(db, dev, holder, hit: ScanHit) -> bool:
     return datetime.now(timezone.utc) - seen < CONFLICT_QUIET_PERIOD
 
 
-async def _sync_address_not_taken_over(db, hit: ScanHit, ctx: SyncContext):
+async def _sync_address_not_taken_over(db, dev, hit: ScanHit, ctx: SyncContext):
     """The hit of a device that stays where it is: a conflict of the device at that address, if any."""
     holder = await _query_by_ip(db, Device, hit.ip)
-    if holder is None:
-        return await _sync_discovered(db, None, None, hit, ctx)
     mac = normalise_mac(hit.mac)
-    contradicted = bool(ctx.pass_macs.regular_ips.get(mac, set()) - {hit.ip}) or (
+    seen_at = ctx.pass_macs.regular_ips.get(mac, set())
+    if holder is None:
+        return await _sync_discovered(db, None, None, hit, ctx) if dev.ip in seen_at else None
+    contradicted = bool(seen_at - {hit.ip}) or (
         normalise_mac(holder.mac) in ctx.pass_macs.by_ip.get(hit.ip, ())
     )
     if not contradicted and not await has_open_observation(db, holder, mac):
@@ -960,7 +984,7 @@ async def _sync_host_internal(db, host: dict, ctx: SyncContext | None = None):
     if dev and _keeps_ip_across_subnets(dev, hit.ip, match_type, ctx):
         return await _sync_second_address(db, dev, match_type, hit, ctx)
     if dev and await _stays_at_its_address(db, dev, hit, ctx):
-        return await _sync_address_not_taken_over(db, hit, ctx)
+        return await _sync_address_not_taken_over(db, dev, hit, ctx)
 
     # 2. Discovery Table Deduplication and 3./4. updates of both tables
     return await _sync_discovered(db, dev, match_type, hit, ctx)

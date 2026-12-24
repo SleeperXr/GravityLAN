@@ -153,3 +153,9 @@ async def db_session(db):
     """Alias for db fixture to support legacy tests."""
     return db
 
+
+
+@pytest.fixture(autouse=True)
+def no_arping_in_sync(monkeypatch):
+    """The scan sync decides differently where arping can ask; a test must not depend on the machine it runs on."""
+    monkeypatch.setattr("app.scanner.sync.arping_usable", lambda: False)

@@ -96,13 +96,14 @@ def second_box(ctx: Context) -> None:
 
 
 # Run in a lab device: tells the network every 0.3 s that the address is at this box, so the
-# server's ARP table names this box there although the other one answers too
+# server's ARP table names this box there although the other one answers too; for some seconds only, if given
 _ANNOUNCE = """
 import socket, sys, time
 ip, mac = socket.inet_aton(sys.argv[1]), bytes.fromhex(sys.argv[2].replace(":", ""))
 s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
 s.bind(("eth0", 0))
-while True:
+end = time.time() + float(sys.argv[3]) if len(sys.argv) > 3 else float("inf")
+while time.time() < end:
     s.send(b"\\xff" * 6 + mac + b"\\x08\\x06\\x00\\x01\\x08\\x00\\x06\\x04\\x00\\x02" + mac + ip + b"\\xff" * 6 + ip)
     time.sleep(0.3)
 """
@@ -156,7 +157,7 @@ def doubled_device(ctx: Context) -> None:
 
         scan()
         addresses_of_b(IP[a])
-        # The kernel keeps the old entry for up to a minute; meanwhile the passes every 10 s read its table
+        # The kernel keeps the old entry for up to a minute
         while missed < 3 and scans < 15:
             time.sleep(3)
             missed += not scan()
@@ -179,6 +180,84 @@ def doubled_device(ctx: Context) -> None:
                   f"{state()}, {conflicts()}")
     finally:
         ctx.lab.rm(a, b)
+
+
+# The image has no "arp" command, so its pass every ten seconds finds no table. An installation with
+# net-tools has one; this stands in for it.
+_ARP = """#!/bin/sh
+awk 'NR > 1 && $3 != "0x0" {print "? (" $1 ") at " $4 " [ether] on " $6}' /proc/net/arp
+"""
+
+
+def mutual_double(ctx: Context) -> None:
+    """Two known devices both answer at both addresses while the ARP table names them crossed; then they really swap."""
+    rec = ctx.rec
+    c = ctx.client("upgrade")
+    a, b = boxes = ("dev-swap-a", "dev-swap-b")
+    other = {a: b, b: a}
+    ctx.lab.up(*boxes)
+    try:
+        c.start_scan([SUBNET])
+        for box in boxes:
+            if not c.device_by_ip(IP[box]):
+                c.request("POST", f"/api/devices/add-from-ip?ip={IP[box]}")
+        ids = {box: (c.device_by_ip(IP[box]) or {}).get("id") for box in boxes}
+        if not rec.check(all(ids.values()), "two devices are known", f"ids {ids}"):
+            return
+
+        def state() -> tuple:
+            found = {(d["id"], (g.get("observed_mac") or "").lower())
+                     for g in c.get("/api/devices/mac-conflicts") for d in g["devices"] if d["id"] in ids.values()}
+            return {box: c.get(f"/api/devices/{ids[box]}").get("ip") for box in boxes}, found
+
+        def addresses(box: str, *ips: str) -> None:
+            ctx.lab.exec(box, "sh", "-c", 'ip addr flush dev eth0; for i; do ip addr add "$i/24" dev eth0; done', "sh", *ips)
+
+        doubled = {box: IP[box] for box in boxes}, {(ids[a], MAC[b]), (ids[b], MAC[a])}
+        for box in boxes:
+            addresses(box, IP[box], IP[other[box]])
+        c.start_scan([SUBNET])
+        rec.check(state() == doubled, "a scan reports a conflict at both", f"{state()}")
+
+        ctx.lab.exec("upgrade", "sh", "-c", 'printf %s "$0" > /usr/local/bin/arp && chmod 755 /usr/local/bin/arp', _ARP)
+        crossed, wrong = 0, []
+        for second in range(30):  # three passes of the ARP table, then scans
+            if second % 6 == 0:  # a later answer of the right box uncrosses the table
+                for box in boxes:
+                    ctx.lab.exec(box, "sh", "-c", 'python3 -c "$0" "$1" "$2" 1.5 >/dev/null 2>&1', _ANNOUNCE, IP[other[box]], MAC[box])
+            for box in boxes:  # those passes leave out entries that are not in use ("stale")
+                ctx.lab.exec("upgrade", "ping", "-c", "1", "-W", "1", IP[box], check=False)
+            table = {row[0]: row[4].lower() for row in
+                     (ln.split() for ln in ctx.lab.exec("upgrade", "ip", "neigh", "show").splitlines())
+                     if "lladdr" in row and row[-1] != "STALE"}
+            crossed += all(table.get(IP[box]) == MAC[other[box]] for box in boxes)
+            if (now := state()) != doubled:
+                wrong.append(f"second {second}: {now}")
+            time.sleep(1)
+        ctx.lab.exec("upgrade", "rm", "-f", "/usr/local/bin/arp")
+        for _ in range(3):
+            c.start_scan([SUBNET])
+            if (now := state()) != doubled:
+                wrong.append(f"scan: {now}")
+        rec.check(crossed >= 10, f"the server's ARP table names them crossed ({crossed} of 30 looks)")
+        rec.check(not wrong, "neither the ARP table nor three more scans move a device or drop a conflict", " | ".join(wrong)[:600])
+
+        for box in boxes:
+            addresses(box, IP[other[box]])
+        swapped = {box: IP[other[box]] for box in boxes}, set()
+        scans = 0
+        while scans < 4 and (scans == 0 or state() != swapped):
+            c.start_scan([SUBNET])
+            scans += 1
+        rec.check(state() == swapped, f"a real swap afterwards goes through and closes both conflicts (after {scans} scan(s))", f"{state()}")
+    finally:
+        ctx.lab.exec("upgrade", "rm", "-f", "/usr/local/bin/arp", check=False)
+        ctx.lab.rm(*boxes)
+
+
+def doubled_devices(ctx: Context) -> None:
+    doubled_device(ctx)
+    mutual_double(ctx)
 
 
 def lock_waits(ctx: Context) -> None:
@@ -322,7 +401,7 @@ CHANGES = [
     Change("`GET /api/agent/metrics/{device_id}` accepts a `limit`", metrics_limit),
     Change("Two monitored devices that swapped their addresses", address_swap),
     Change("The duplicate-IP check of 0.8.1", second_box),
-    Change("A monitored device that also answered at the address", doubled_device),
+    Change("A monitored device that also answered at the address", doubled_devices),
     Change("GravityLAN could stop answering for up to 30 seconds", lock_waits),
     Change("Settings could be overwritten after they failed to load",
            by_hand="open Settings, stop the container, reload the page: an error with Retry instead of default values; "

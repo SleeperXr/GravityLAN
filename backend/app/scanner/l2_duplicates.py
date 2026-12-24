@@ -42,8 +42,17 @@ MAX_PROBED_ADDRESSES = 512
 _REPLY = re.compile(r"reply from (\d{1,3}(?:\.\d{1,3}){3}) \[([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\]")
 
 
+# Whether arping ran at the last try; without CAP_NET_RAW it is there but refuses to
+_arping_runs = True
+
+
 def arping_path() -> str | None:
     return shutil.which("arping")
+
+
+def arping_usable() -> bool:
+    """True when the scans can ask with arping, so a question the ARP table leaves open gets an answer."""
+    return _arping_runs and arping_path() is not None
 
 
 def parse_arping_replies(output: str, ip: str) -> set[str]:
@@ -60,6 +69,7 @@ def parse_arping_replies(output: str, ip: str) -> set[str]:
 
 async def _arping(binary: str, ip: str) -> set[str] | None:
     """MACs that answered for ``ip``; None when arping could not run (no reply is an empty set)."""
+    global _arping_runs
     try:
         proc = await asyncio.create_subprocess_exec(
             # -b: every request broadcast; after the first reply arping would otherwise ask only that box
@@ -67,6 +77,7 @@ async def _arping(binary: str, ip: str) -> set[str] | None:
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
     except OSError as e:
+        _arping_runs = False
         logger.debug("arping %s could not start: %s", ip, e)
         return None
     try:
@@ -76,7 +87,8 @@ async def _arping(binary: str, ip: str) -> set[str] | None:
         await proc.wait()
         return None
     # Exit 1 is "no reply"; 2 is an error such as a missing capability or no route
-    if proc.returncode not in (0, 1):
+    _arping_runs = proc.returncode in (0, 1)
+    if not _arping_runs:
         logger.debug("arping %s failed (%s): %s", ip, proc.returncode, stderr.decode(errors="ignore").strip()[:200])
         return None
     return parse_arping_replies(stdout.decode(errors="ignore"), ip)
@@ -114,7 +126,8 @@ async def add_duplicate_answers(hosts: list[dict], cancel_event: asyncio.Event |
     """Add a host entry for every further MAC at a monitored device's address; returns how many.
 
     Changes ``hosts`` in place: the entry of an address where only the documented MAC answered
-    gets that MAC and ``l2_verified``, where others answered ``l2_asked``; added entries carry ``l2_duplicate``, so the sync only records a
+    gets that MAC and ``l2_verified``. Where others answered it gets ``l2_asked`` and keeps its MAC
+    only if that one answered too; added entries carry ``l2_duplicate``, so the sync only records a
     conflict with them and never matches a record by their MAC. Never raises: a failed probe
     leaves the scan as it was.
     """
@@ -150,6 +163,10 @@ async def _add_duplicate_answers(hosts: list[dict], cancel_event: asyncio.Event 
                 h["l2_verified"] = True
             continue
         for h in entries:
+            if is_usable_mac(h.get("mac")) and normalise_mac(h["mac"]) not in macs:
+                # Others answered, this one did not: their answers do not confirm what the ARP table says
+                h["mac"] = documented[ip] if documented[ip] in macs else None
+                h["vendor"] = await asyncio.to_thread(get_vendor, h["mac"]) if h["mac"] else None
             h["l2_asked"] = True
         known = {normalise_mac(h.get("mac")) for h in entries if is_usable_mac(h.get("mac"))}
         for mac in sorted(macs - known):
