@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import shutil
 
@@ -42,8 +43,12 @@ MAX_PROBED_ADDRESSES = 512
 _REPLY = re.compile(r"reply from (\d{1,3}(?:\.\d{1,3}){3}) \[([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\]")
 
 
-# Whether arping ran at the last try; without CAP_NET_RAW it is there but refuses to
+# False once arping was not allowed to run at all (no CAP_NET_RAW); set per round of questions, never by one of them
 _arping_runs = True
+
+
+class ArpingNotAllowed(Exception):
+    """arping may not run here, whatever address it is asked for."""
 
 
 def arping_path() -> str | None:
@@ -68,16 +73,19 @@ def parse_arping_replies(output: str, ip: str) -> set[str]:
 
 
 async def _arping(binary: str, ip: str) -> set[str] | None:
-    """MACs that answered for ``ip``; None when arping could not run (no reply is an empty set)."""
-    global _arping_runs
+    """MACs that answered for ``ip``; None when it could not be asked (no reply is an empty set).
+
+    Raises ArpingNotAllowed when that holds for every address, not just for this one.
+    """
     try:
         proc = await asyncio.create_subprocess_exec(
             # -b: every request broadcast; after the first reply arping would otherwise ask only that box
             binary, "-b", "-c", str(ARPING_COUNT), "-w", str(ARPING_DEADLINE_S), ip,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env={**os.environ, "LC_ALL": "C"},
         )
+    except (PermissionError, FileNotFoundError) as e:
+        raise ArpingNotAllowed(str(e)) from e
     except OSError as e:
-        _arping_runs = False
         logger.debug("arping %s could not start: %s", ip, e)
         return None
     try:
@@ -87,8 +95,9 @@ async def _arping(binary: str, ip: str) -> set[str] | None:
         await proc.wait()
         return None
     # Exit 1 is "no reply"; 2 is an error such as a missing capability or no route
-    _arping_runs = proc.returncode in (0, 1)
-    if not _arping_runs:
+    if proc.returncode not in (0, 1):
+        if b"Operation not permitted" in stderr:
+            raise ArpingNotAllowed(stderr.decode(errors="ignore").strip()[:200])
         logger.debug("arping %s failed (%s): %s", ip, proc.returncode, stderr.decode(errors="ignore").strip()[:200])
         return None
     return parse_arping_replies(stdout.decode(errors="ignore"), ip)
@@ -100,19 +109,31 @@ async def probe_answering_macs(ips: list[str], cancel_event: asyncio.Event | Non
     After ``cancel_event`` is set no further address is asked; those already running end within
     their deadline, and what they heard is kept.
     """
+    global _arping_runs
     binary = arping_path()
     if not binary or not ips:
         return {}
+    refused: list[str] = []
     sem = asyncio.Semaphore(ARPING_CONCURRENCY)
 
     async def one(ip: str) -> tuple[str, set[str] | None]:
         async with sem:
             if cancel_event is not None and cancel_event.is_set():
                 return ip, None
-            return ip, await _arping(binary, ip)
+            try:
+                return ip, await _arping(binary, ip)
+            except ArpingNotAllowed as e:
+                refused.append(str(e))
+                return ip, None
 
     results = await asyncio.gather(*(one(ip) for ip in ips))
-    return {ip: macs for ip, macs in results if macs is not None}
+    answers = {ip: macs for ip, macs in results if macs is not None}
+    if answers:
+        _arping_runs = True
+    elif refused:
+        _arping_runs = False
+        logger.debug("arping may not run: %s", refused[0])
+    return answers
 
 
 async def _documented_macs(ips: set[str]) -> dict[str, str]:

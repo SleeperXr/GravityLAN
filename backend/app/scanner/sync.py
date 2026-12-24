@@ -45,17 +45,17 @@ class PassMacs:
     regular_ips: dict[str, set[str]] = field(default_factory=dict)
     # Addresses whose regular MACs answered arping themselves
     confirmed: set[str] = field(default_factory=set)
-    # False for a pass that only read the ARP table
+    # True for a finished scan that asked the network, False for a pass that only read the ARP table
     active: bool = False
 
     @classmethod
-    def of(cls, hosts: list[dict]) -> "PassMacs":
+    def of(cls, hosts: list[dict], active: bool = False) -> "PassMacs":
         regular_ips: dict[str, set[str]] = {}
         for ip, macs in collect_usable_macs_by_ip(h for h in hosts if not h.get("l2_duplicate")).items():
             for mac in macs:
                 regular_ips.setdefault(mac, set()).add(ip)
         confirmed = {h["ip"] for h in hosts if h.get("l2_asked") or h.get("l2_verified")}
-        return cls(collect_usable_macs_by_ip(hosts), regular_ips, confirmed, bool(confirmed))
+        return cls(collect_usable_macs_by_ip(hosts), regular_ips, confirmed, active)
 
 
 @dataclass
@@ -303,13 +303,12 @@ class _Saved:
     error: Exception | None = None  # what ended a one-by-one run early; the hosts before it are saved
 
 
-async def _sync_hosts_singly(hosts: list[dict]) -> _Saved:
+async def _sync_hosts_singly(hosts: list[dict], pass_macs: PassMacs) -> _Saved:
     """Save each host in a transaction of its own.
 
     The fallback for a batch the database refused: one host that breaks a constraint must not
     cost the others their sighting, or the whole subnet counts as missed.
     """
-    pass_macs = PassMacs.of(hosts)
     saved = _Saved()
     for position, host in enumerate(hosts, start=1):
         try:
@@ -341,28 +340,34 @@ def _in_fixed_order(hosts: list[dict]) -> list[dict]:
     return sorted(hosts, key=key)
 
 
-async def _save_hosts(hosts: list[dict]) -> _Saved:
+async def _save_hosts(hosts: list[dict], pass_macs: PassMacs) -> _Saved:
     """Save ``hosts`` as one batch, or one by one when the batch breaks a constraint."""
     try:
-        committed, results, ctx = await _sync_batch_with_retry(hosts)
+        committed, results, ctx = await _sync_batch_with_retry(hosts, pass_macs)
     except (IntegrityError, PendingRollbackError) as e:
         logger.warning("Sync: batch of %d host(s) refused (%s), saving them one by one", len(hosts), type(e).__name__)
-        return await _sync_hosts_singly(hosts)
+        return await _sync_hosts_singly(hosts, pass_macs)
     if not committed:
         # Stale data rolled the batch back: its records were not saved (and are expired), so none are returned
         return _Saved()
     return _Saved(results=results, webhooks=ctx.pending_webhooks)
 
 
-async def sync_hosts_batch(hosts: list[dict], is_planner_scan: bool = True, should_invalidate_cache: bool = True):
+async def sync_hosts_batch(
+    hosts: list[dict], is_planner_scan: bool = True, should_invalidate_cache: bool = True,
+    active_scan: bool = False, whole_scan: list[dict] | None = None,
+):
     """
     Synchronizes multiple hosts in a single database transaction.
     Significantly reduces I/O pressure and prevents 'Database is locked' errors.
+
+    ``active_scan``: the hosts come from a finished scan that asked the network, not from the ARP
+    table alone. ``whole_scan`` are all hosts of the scan, when ``hosts`` is only a part of them.
     """
     if not hosts:
         return []
 
-    saved = await _save_hosts(_in_fixed_order(hosts))
+    saved = await _save_hosts(_in_fixed_order(hosts), PassMacs.of(whole_scan or hosts, active_scan))
 
     if saved.webhooks:
         from app.services.webhook_service import trigger_webhooks
@@ -888,7 +893,9 @@ async def _stays_at_its_address(db, dev, hit: ScanHit, ctx: SyncContext) -> bool
         return True
     holder = await _query_by_ip(db, Device, hit.ip)
     if holder is None:
-        # arping asks only at monitored addresses: here it is enough that the pass did ask somewhere
+        if mac in macs.by_ip.get(dev.ip, ()):
+            return True  # arping still hears it at its own address
+        # arping asks only at monitored addresses: at a free one the sighting of an active scan is enough
         return not macs.active and arping_usable() and await _in_known_conflict(db, dev)
     if not _macs_conflict(holder.mac, hit.mac, hit.is_valid_mac):
         return False

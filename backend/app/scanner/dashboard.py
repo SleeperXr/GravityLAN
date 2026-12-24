@@ -73,7 +73,9 @@ async def _discover_subnet_hosts(subnet: str, cancel_event: asyncio.Event | None
         await add_duplicate_answers(resolved, cancel_event)
 
     if resolved:
-        await sync_hosts_batch(resolved, is_planner_scan=False, should_invalidate_cache=False)
+        await sync_hosts_batch(
+            resolved, is_planner_scan=False, should_invalidate_cache=False, active_scan=not _is_set(cancel_event),
+        )
     return resolved
 
 
@@ -344,7 +346,9 @@ async def run_dashboard_scan(subnets: list[str], progress_callback=None, cancel_
         _stopped("while searching for new devices; nothing new saved")
 
     if new_found_hosts:
-        await sync_hosts_batch(new_found_hosts, is_planner_scan=False)
+        await sync_hosts_batch(
+            new_found_hosts, is_planner_scan=False, active_scan=True, whole_scan=all_resolved_hosts,
+        )
     # From here on the scan completes, also if Stop arrived while the new finds were saved
 
     async with async_session() as db:

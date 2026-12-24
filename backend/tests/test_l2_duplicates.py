@@ -116,19 +116,36 @@ async def test_an_answer_of_another_box_does_not_confirm_the_arp_table(arping, a
 
 
 @pytest.mark.asyncio
-async def test_arping_that_may_not_run_is_not_usable(monkeypatch):
+async def test_only_a_missing_right_makes_arping_unusable(monkeypatch):
+    """What concerns one address (no route, a timeout, no process left) says nothing about arping itself."""
     class Proc:
-        def __init__(self, code):
-            self.returncode = code
+        def __init__(self, code, error):
+            self.returncode, self.error = code, error
 
         async def communicate(self):
-            return b"", b""
+            return b"", self.error
+
+    async def ask(*outcomes):
+        """One round; every outcome is (exit code, error text) or the exception at the start."""
+        monkeypatch.setattr(l2.asyncio, "create_subprocess_exec", AsyncMock(
+            side_effect=[o if isinstance(o, Exception) else Proc(*o) for o in outcomes]))
+        await l2.probe_answering_macs([f"192.168.100.{n}" for n in range(1, len(outcomes) + 1)])
+        return l2.arping_usable()
 
     monkeypatch.setattr(l2, "_arping_runs", True)
     monkeypatch.setattr(l2, "arping_path", lambda: "/usr/bin/arping")
-    for code, usable in ((2, False), (1, True), (0, True)):
-        monkeypatch.setattr(l2.asyncio, "create_subprocess_exec", AsyncMock(return_value=Proc(code)))
-        await l2.probe_answering_macs(["192.168.100.3"])
-        assert l2.arping_usable() is usable
+    not_permitted = (2, b"arping: socket: Operation not permitted\n")
+    no_route = (2, b"arping: connect: Network is unreachable\n")
+    silent = (1, b"")
+
+    assert await ask(no_route)
+    assert await ask(OSError("Too many open files"), no_route)
+    assert await ask(silent, not_permitted)
+    assert await ask(not_permitted, silent)
+    assert not await ask(not_permitted, no_route)
+    assert not await ask(no_route)  # nothing new learned
+    assert await ask(silent)
+    assert not await ask(PermissionError("Operation not permitted"))
+    monkeypatch.setattr(l2, "_arping_runs", True)
     monkeypatch.setattr(l2, "arping_path", lambda: None)
     assert not l2.arping_usable()

@@ -71,6 +71,7 @@ async def test_discover_subnet_hosts_uses_dns_and_syncs(monkeypatch, patch_async
         resolved,
         is_planner_scan=False,
         should_invalidate_cache=False,
+        active_scan=True,
     )
 
 

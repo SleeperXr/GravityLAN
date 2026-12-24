@@ -375,7 +375,7 @@ async def run_planner_scan(
         resolved_hosts = await _scan_and_resolve_subnet(subnet, dns_server, progress_callback, cancel_event)
 
         if resolved_hosts:
-            await sync_hosts_batch(resolved_hosts, is_planner_scan=True)
+            await sync_hosts_batch(resolved_hosts, is_planner_scan=True, active_scan=not _cancelled(cancel_event))
             for ip, macs in collect_usable_macs_by_ip(resolved_hosts).items():
                 alive_macs_by_ip.setdefault(ip, set()).update(macs)
             for h in resolved_hosts:

@@ -1,7 +1,9 @@
 """Edges of the scan sync (app/scanner/sync.py): records with gaps, MAC conflicts at a known IP,
 several records behind one MAC, moved discovered hosts, commit retries and bad input."""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
+from itertools import permutations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -625,14 +627,14 @@ async def test_hosts_saved_before_a_lock_are_announced(db):
 # --- a further arping answer (l2_duplicate) while addresses change hands ----------------------------
 
 
-async def _pass(db, *hosts: dict) -> None:
+async def _pass(db, *hosts: dict, **options) -> None:
     """One scan pass with real sessions, as the scanner runs it."""
     new_session = async_sessionmaker(db.bind, expire_on_commit=False, autoflush=False)
     with patch("app.scanner.sync.async_session", new=new_session), \
             patch("app.scanner.sync.detect_default_gateways", return_value=[]), \
             patch("app.scanner.sync.get_vendor", return_value=None), \
             patch("app.services.webhook_service.trigger_webhooks", new=AsyncMock()):
-        await sync_hosts_batch(list(hosts))
+        await sync_hosts_batch(list(hosts), **options)
     db.expire_all()
 
 
@@ -762,7 +764,7 @@ async def _arping_pass(db, table: list[tuple], answers: dict[str, set[str]], rev
                 side_effect=lambda ips, cancel=None: {ip: set(answers[ip]) for ip in ips if ip in answers})):
         await l2_duplicates.add_duplicate_answers(hosts)
     with patch("app.scanner.sync.arping_usable", return_value=True):
-        await _pass(db, *hosts)
+        await _pass(db, *hosts, active_scan=True)
 
 
 DOUBLED = [(A_IP, MAC_B), (B_IP, MAC_B)]
@@ -1028,3 +1030,74 @@ async def test_the_answer_of_a_third_box_does_not_confirm_the_arp_table(db, answ
         await _arping_pass(db, table, {A_IP: answers, B_IP: {MAC_B}, C_IP: {MAC_C}}, reverse)
         assert await _devices(db) == KNOWN
         assert await _open_conflicts(db) == conflicts
+
+
+class _Arping:
+    """arping as a process: (exit code, answering MAC or error text), finished after ``delay`` seconds."""
+
+    def __init__(self, ip: str, code: int, text: str, delay: float):
+        self.ip, self.code, self.text, self.delay = ip, code, text, delay
+        self.returncode = None
+
+    async def communicate(self):
+        await asyncio.sleep(self.delay)
+        self.returncode = self.code
+        answer = f"Unicast reply from {self.ip} [{self.text}]  0.5ms\n" if self.code == 0 else ""
+        return answer.encode(), b"" if self.code == 0 else self.text.encode()
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["A's address first", "B's address first"])
+@pytest.mark.parametrize("finish", list(permutations([A_IP, B_IP, C_IP])), ids=lambda order: "-".join(ip[-1] for ip in order))
+async def test_a_failed_question_about_one_device_leaves_the_others_protected(db, finish, reverse):
+    """arping has no route to C. In whatever order the answers come in, A and B stay protected."""
+    await _three_known_devices(db)
+    await _arping_pass(db, STRAIGHT, BOTH)
+    outcome = {A_IP: (0, MAC_B), B_IP: (1, ""), C_IP: (2, "arping: connect: Network is unreachable")}
+    hosts = [{"ip": ip, "mac": mac} for ip, mac in [*CROSSED, (C_IP, MAC_C)]]
+    if reverse:
+        hosts.reverse()
+
+    async def start(*args, **kwargs):
+        ip = args[-1]
+        return _Arping(ip, *outcome[ip], delay=0.02 * finish.index(ip))
+
+    new_session = async_sessionmaker(db.bind, expire_on_commit=False, autoflush=False)
+    with patch.object(l2_duplicates, "async_session", new=new_session), \
+            patch.object(l2_duplicates, "arping_path", return_value="/usr/bin/arping"), \
+            patch.object(l2_duplicates, "get_vendor", return_value=None), \
+            patch.object(l2_duplicates, "_arping_runs", True), \
+            patch.object(l2_duplicates.asyncio, "create_subprocess_exec", new=start), \
+            patch("app.scanner.sync.arping_usable", new=l2_duplicates.arping_usable):
+        await l2_duplicates.add_duplicate_answers(hosts)
+        assert l2_duplicates.arping_usable()
+        await _pass(db, *hosts, active_scan=True)
+    assert await _devices(db) == KNOWN
+    assert await _open_conflicts(db) == {(1, MAC_B), (2, MAC_A)}
+
+
+@pytest.mark.parametrize("others", [[], [(C_IP, MAC_C)]], ids=["alone", "with C"])
+async def test_a_move_to_a_free_address_does_not_depend_on_other_devices(db, others):
+    await _three_known_devices(db)
+    await _arping_pass(db, STRAIGHT, BOTH)
+    await _arp_turbo(db, [(FREE_IP, MAC_B), *others])  # reads only the ARP table: B waits for a scan
+    assert await _devices(db) == KNOWN
+    await _arping_pass(db, [(FREE_IP, MAC_B), *others], {ip: {mac} for ip, mac in others})
+    assert [d[2] for d in await _devices(db)] == [A_IP, FREE_IP, C_IP]
+
+
+async def test_a_device_arping_hears_at_its_own_address_has_not_moved_to_a_free_one(db):
+    """The ARP table names A at B's address, arping hears both there; B's second address is no move."""
+    await _three_known_devices(db)
+    await _arping_pass(db, STRAIGHT, BOTH)
+    await _arping_pass(db, [(B_IP, MAC_A), (FREE_IP, MAC_B)], {B_IP: {MAC_A, MAC_B}})
+    assert await _devices(db) == KNOWN
+
+
+async def test_a_part_of_a_scan_is_judged_by_the_whole_scan(db):
+    """The dashboard scan saves its new finds separately: B's second address with a web page is no move."""
+    await _three_known_devices(db)
+    scan = [{"ip": B_IP, "mac": MAC_B}, {"ip": FREE_IP, "mac": MAC_B}]
+    await _pass(db, *scan, active_scan=True)
+    await _pass(db, {**scan[1], "ports": [80]}, active_scan=True, whole_scan=scan)
+    assert await _devices(db) == KNOWN
+    assert FREE_IP in (await db.execute(select(DiscoveredHost.ip))).scalars().all()
