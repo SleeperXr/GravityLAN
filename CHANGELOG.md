@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-## [0.8.2] - 2026-12-22
+## [0.8.2] - 2026-12-24
 
 ### Changed
 - The Agents page loads much faster with many agents: the reports per hour are counted by the database instead of loading every report of the last 24 hours. With 20 agents the request took 1.0 to 1.5 s and held up the server for most of it; it now takes about 0.05 s.
