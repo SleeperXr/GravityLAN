@@ -56,7 +56,9 @@ docker run -d --name gravitylan --hostname gravitylan \
   sleeperxr/gravitylan:latest
 ```
 
-*Image-Tags:* `:latest` ist das aktuelle Release, derzeit **`0.8.1`** (siehe [Releases](https://github.com/SleeperXr/GravityLAN/releases)), `:X.Y.Z` hält eine feste Version, und `:next` ist der neueste Release-Candidate, für Tester.
+**Welches Image soll ich verwenden?** Für den Alltag nimm `:latest` oder lege mit `:X.Y.Z` eine bestimmte [Version](https://github.com/SleeperXr/GravityLAN/releases) fest. Mit `:next` testest du den neuesten Release Candidate.
+
+`:dev` folgt dem Entwicklungsstand auf `main`. Dabei kann sich das Speicherformat ändern. Verwende dafür ein eigenes Datenverzeichnis und starte damit danach kein Release: Ältere Versionen können die Daten unter Umständen nicht mehr lesen. Mehr dazu im [Release-Ablauf](docs/RELEASING.md#images).
 
 Öffne `http://<dein-host>:8000` und schließe den Setup-Wizard ab: Er erkennt lokale Subnetze, startet den ersten Scan (oder spielt ein JSON-Backup ein) und legt das Admin-Passwort fest.
 
@@ -93,8 +95,19 @@ GravityLAN bringt eine offizielle Vorlage in [`templates/gravitylan.xml`](templa
 | **Sicherheit & Härtung** | [SECURITY.md](SECURITY.md) · [Security-Matrix](docs/security-matrix.md) · [Container-Härtung](docs/container-hardening.md) · [Sicherheits-Baseline](docs/security-baseline.md) · [Bedrohungsmodell](docs/threat-model.md) |
 | **Architektur & Entwicklung** | [CONTRIBUTING.md](CONTRIBUTING.md) · [ADRs](docs/adr) · [Designsystem](frontend-vue/DESIGN.md) · [Releasing](docs/RELEASING.md) · [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md) |
 
+## Warum ich GravityLAN entwickelt habe
+
+Welche Geräte sind online? Wo sind sie im Rack angeschlossen? Welche Hosts brauchen ein Update? Ich wollte diese Fragen beantworten können, ohne zwischen mehreren Tools zu wechseln. Ich nutze GravityLAN in meinem eigenen Homelab und veröffentliche es, damit du es auch in deinem einsetzen kannst.
+
+KI-Werkzeuge wie Claude Code, Perplexity und CodeRabbit helfen mir, Code zu schreiben und zu prüfen, Regressionstests zu entwerfen und die Dokumentation zu verbessern. Ich treffe die technischen Entscheidungen und gebe die Releases frei.
+
+Neben automatisierten Prüfungen teste ich Änderungen und Release Candidates in meinem Homelab. Diese Prüfungen ersetzen kein unabhängiges Sicherheitsaudit.
+
 ## Support, Mitmachen & Lizenz
 
-- **Issues & Feedback:** Melde Fehler oder Vorschläge über [GitHub Issues](https://github.com/SleeperXr/GravityLAN/issues).
+Ich pflege GravityLAN in meiner Freizeit. Fehlermeldungen, Vorschläge und Pull Requests sind willkommen. Support oder feste Antwortzeiten kann ich nicht garantieren.
+
+- **Sicherheit:** Bitte [melde Sicherheitslücken vertraulich](SECURITY.md#reporting-a-vulnerability) und nicht in einem öffentlichen Issue.
+- **Fehler & Feedback:** Nutze [GitHub Issues](https://github.com/SleeperXr/GravityLAN/issues) für andere Probleme und Vorschläge.
 - **Mitmachen & Lokale Entwicklung:** In [CONTRIBUTING.md](CONTRIBUTING.md) findest du das lokale Entwickler-Setup, das Demo-Backend (`scripts/dev_demo.py --homelab` oder `--company`) und die Test-Befehle.
 - **Lizenz:** [MIT](LICENSE) (siehe auch [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Entwickelt von **SleeperXr**.
